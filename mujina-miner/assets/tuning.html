@@ -503,7 +503,7 @@
   <link href="https://fonts.cdnfonts.com/css/dune-rise" rel="stylesheet">
 </head>
 <body>
-<script>(function(){var t='cyberpunk';try{t=localStorage.getItem('mujina-theme')||t;}catch(e){}if(t==='apple')t='minimal';if(['cyberpunk','minimal','parasite','dune'].indexOf(t)<0)t='cyberpunk';document.body.className='theme-'+t;})();</script>
+<script>(function(){var t='cyberpunk';try{t=localStorage.getItem('mujina-theme')||t;}catch(e){}if(t==='apple')t='minimal';if(['cyberpunk','minimal','parasite'].indexOf(t)<0)t='cyberpunk';document.body.className='theme-'+t;})();</script>
 <div class="wrap">
   <div class="top">
     <h1><span class="chev">//</span>MUJINA <span style="color:var(--dim);font-weight:400">/ TUNING</span></h1>
@@ -520,6 +520,21 @@
     <a class="menubtn" href="/dashboard#display">Display</a>
     <a class="menubtn" href="/info">Info</a>
   </nav>
+
+  <div class="sec">Per-Chip Tuning Station<span class="sec-sub">absolute MHz per ASIC, apply live, save or revert</span></div>
+  <div class="card">
+    <div class="msg" id="tsInfo">loading station...</div>
+    <div id="tsRail" class="msg"></div>
+    <div id="tsGrid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:8px"></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
+      <button class="btn" id="tsBase" type="button">Set All to Base</button>
+      <button class="btn" id="tsRevert" type="button">Revert</button>
+      <button class="btn" id="tsSave" type="button">Save</button>
+      <button class="btn pri" id="tsApply" type="button">Apply Live</button>
+    </div>
+    <div class="msg" id="tsMsg"></div>
+    <small style="color:var(--dim);display:block;margin-top:8px">Targets are absolute per-chip clocks, within -150 to +50 MHz of the base clock. Above 432 MHz needs the acknowledged PSU override (Dashboard, Power Input Profile). A manual target turns IX's auto-tuner off until you revert.</small>
+  </div>
 
   <div class="sec">USB-C PD Input<span class="sec-sub">what the connected PSU is actually delivering</span></div>
   <div class="card">
@@ -723,6 +738,63 @@ loadConn();
 loadPsu();
 loadAutotune();
 setInterval(() => { loadConn(); loadPsu(); loadAutotune(); }, 5000);
+
+// ---- Per-chip tuning station (same API as the dashboard card) ----
+const TS_BOARD = 'nano3s-0';
+let TS = null;
+function tsUrl(tail) { return '/api/v0/boards/' + encodeURIComponent(TS_BOARD) + '/chip-targets' + (tail || ''); }
+function tsMsg(t, ok) { $('tsMsg').textContent = t; $('tsMsg').className = 'msg' + (ok === true ? ' ok' : ok === false ? ' err' : ''); }
+function tsBounds(s) { return [Math.max(s.min_mhz, s.base_mhz + s.offset_min_mhz), Math.min(s.max_mhz, s.base_mhz + s.offset_max_mhz)]; }
+function tsRender() {
+  const s = TS, grid = $('tsGrid');
+  if (!s || !s.applied_mhz) { $('tsInfo').textContent = 'waiting for the miner...'; return; }
+  const n = s.applied_mhz.length, [lo, hi] = tsBounds(s);
+  $('tsInfo').textContent = 'Base ' + s.base_mhz + ' MHz, range ' + lo + ' to ' + hi + ' MHz' + (s.any_dirty ? ', unsaved changes' : ', saved') + (s.chip_tuner_active ? ', auto-tuner per-chip stage running' : '') + (s.psu_override ? ', PSU override on' : '');
+  if (grid.children.length !== n) {
+    let h = '';
+    for (let i = 0; i < n; i++) h += '<label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)"><span id="tsLbl' + i + '">C' + i + '</span><input type="number" id="tsChip' + i + '" step="1" autocomplete="off" style="width:100%"></label>';
+    grid.innerHTML = h;
+  }
+  for (let i = 0; i < n; i++) {
+    const inp = $('tsChip' + i);
+    inp.min = lo; inp.max = hi;
+    if (document.activeElement !== inp && !inp.dataset.edited) inp.value = s.applied_mhz[i];
+    inp.style.borderColor = (+inp.value) > s.gate_mhz ? (s.psu_override ? '#e0a030' : '#e04040') : '';
+    $('tsLbl' + i).textContent = 'C' + i + (s.dirty[i] ? ' (saved ' + s.saved_mhz[i] + ')' : '');
+  }
+}
+async function tsPoll() {
+  try { const r = await fetch(tsUrl(), { cache: 'no-store' }); if (r.ok) { TS = await r.json(); tsRender(); } } catch (e) {}
+  try {
+    const r = await fetch('/api/v0/boards/' + encodeURIComponent(TS_BOARD) + '/vf-status', { cache: 'no-store' });
+    if (r.ok) {
+      const v = await r.json();
+      let t = 'Rail: readback ' + (v.rail_readback_mv != null ? v.rail_readback_mv + ' mV' : 'n/a') + (v.rail_target_mv != null && v.rail_target_mv !== v.rail_current_mv ? ', walking to ' + v.rail_target_mv + ' mV' : '') + (v.held_clock ? ', clock ' + v.held_clock.join('/') + ' MHz held for the rail' : '');
+      if (v.boot_rail_ok === false) t += ' | boot rail mismatch: saved ' + v.boot_saved_mv + ' mV, readback ' + v.boot_readback_mv + ' mV';
+      if (v.last_error) t += ' | ERROR: ' + v.last_error;
+      $('tsRail').textContent = t;
+      $('tsRail').className = 'msg' + (v.last_error || v.boot_rail_ok === false ? ' err' : '');
+    }
+  } catch (e) {}
+}
+async function tsSend(method, url, body) {
+  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  if (!r.ok) { let e = ''; try { e = (await r.json()).error || ''; } catch (x) {} throw new Error(e || ('HTTP ' + r.status)); }
+}
+$('tsBase').addEventListener('click', () => { const s = TS; if (!s) return; for (let i = 0; i < s.applied_mhz.length; i++) { const inp = $('tsChip' + i); inp.value = s.base_mhz; inp.dataset.edited = '1'; } tsMsg('all chips set to the base clock (Apply Live to send)'); });
+$('tsApply').addEventListener('click', async () => {
+  const s = TS; if (!s) { tsMsg('station not loaded yet', false); return; }
+  const [lo, hi] = tsBounds(s), t = [];
+  for (let i = 0; i < s.applied_mhz.length; i++) { const inp = $('tsChip' + i); let v = Math.round(+inp.value || s.base_mhz); v = Math.min(hi, Math.max(lo, v)); inp.value = v; t.push(v); }
+  if (t.some(x => x > s.gate_mhz) && !s.psu_override) { tsMsg('targets above ' + s.gate_mhz + ' MHz need the acknowledged PSU override', false); return; }
+  try { await tsSend('PATCH', tsUrl(), { targets_mhz: t }); for (let i = 0; i < t.length; i++) delete $('tsChip' + i).dataset.edited; tsMsg('applied live, not saved', true); setTimeout(tsPoll, 1500); }
+  catch (e) { tsMsg('apply failed (' + e.message + ')', false); }
+});
+async function tsPost(tail, ok) { try { await tsSend('POST', tsUrl(tail)); for (let i = 0; i < 12; i++) { const inp = $('tsChip' + i); if (inp) delete inp.dataset.edited; } tsMsg(ok, true); setTimeout(tsPoll, 1500); } catch (e) { tsMsg('failed (' + e.message + ')', false); } }
+$('tsSave').addEventListener('click', () => tsPost('/save', 'saved; kept across reboots'));
+$('tsRevert').addEventListener('click', () => tsPost('/revert', 'reverted to the saved targets'));
+tsPoll();
+setInterval(tsPoll, 3000);
 </script>
 </body>
 </html>
