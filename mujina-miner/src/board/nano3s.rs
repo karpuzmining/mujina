@@ -294,7 +294,7 @@ const POWER_TARGET_DEADBAND_W: f64 = 5.0;
 /// never go outside this range regardless of how far off-target power
 /// reads.
 const POWER_TARGET_MIN_MV: i32 = 3496;
-const POWER_TARGET_MAX_MV: i32 = 3860;
+pub(crate) const POWER_TARGET_MAX_MV: i32 = 3860;
 /// Voltage value to avoid landing on exactly (causes core-domain
 /// migration collapse). A step that would land here takes one further
 /// step in the same direction instead.
@@ -3271,13 +3271,95 @@ fn read_rail_mv() -> Option<i32> {
     i2c_read_byte(3, 0x48, 0xf8).map(crate::board::nano3s_vf::decode_dcdc_code)
 }
 
+/// Clock last actually sent to rtos_core (None after a chain re-init:
+/// the chips are back at the bring-up clock).
+static LAST_SENT_CLOCK: std::sync::Mutex<Option<[u32; 4]>> = std::sync::Mutex::new(None);
+
+fn note_clock_sent(freq: [u32; 4]) {
+    *LAST_SENT_CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(freq);
+}
+
+fn last_sent_clock() -> Option<[u32; 4]> {
+    *LAST_SENT_CLOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Rail and clock gate state for GET /api/v0/boards/{name}/vf-status.
+#[derive(Debug, Clone, Default, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct VfStatus {
+    /// Clock raise waiting for the rail, if any.
+    pub held_clock: Option<[u32; 4]>,
+    /// Clock last sent to the chain.
+    pub sent_clock: Option<[u32; 4]>,
+    /// Rail target of the raise in flight (applied grid value), mV.
+    pub raise_target_mv: Option<i32>,
+    /// Rail the stepper is walking to and the last confirmed step, mV.
+    pub rail_target_mv: Option<i32>,
+    pub rail_current_mv: Option<i32>,
+    /// Last DC-DC readback, mV.
+    pub rail_readback_mv: Option<i32>,
+    /// Last rail error: a clock raise that was not sent because the rail
+    /// did not get there. Cleared by the next clock that goes out normally.
+    pub last_error: Option<String>,
+    /// Boot check: saved rail, the applied target, and what the readback
+    /// showed once the startup walk settled.
+    pub boot_saved_mv: Option<i32>,
+    pub boot_target_mv: Option<i32>,
+    pub boot_readback_mv: Option<i32>,
+    pub boot_rail_ok: Option<bool>,
+}
+
+static VF_STATUS: std::sync::Mutex<Option<VfStatus>> = std::sync::Mutex::new(None);
+
+pub(crate) fn vf_status_snapshot() -> VfStatus {
+    VF_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+fn update_vf_status(f: impl FnOnce(&mut VfStatus)) {
+    let mut g = VF_STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(VfStatus::default));
+}
+
+/// Refreshes the gate and stepper fields of [VfStatus].
+fn publish_vf_status(readback: Option<i32>) {
+    let (held, raise, fault) = {
+        let g = VF_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        (g.pending(), g.raise_target(), g.fault().map(str::to_string))
+    };
+    let (rt, rc) = RAIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|r| (Some(r.target()), Some(r.current())))
+        .unwrap_or((None, None));
+    let sent = last_sent_clock();
+    update_vf_status(|s| {
+        s.held_clock = held;
+        s.sent_clock = sent;
+        s.raise_target_mv = raise;
+        s.rail_target_mv = rt;
+        s.rail_current_mv = rc;
+        if readback.is_some() {
+            s.rail_readback_mv = readback;
+        }
+        s.last_error = fault;
+    });
+}
+
+/// True while a rail walk or a held clock is in progress. Loops that write
+/// the rail on their own (the power-target loop) wait for this to clear.
+fn vf_busy() -> bool {
+    let held = VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).has_pending();
+    held || RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| !r.is_idle())
+}
+
 /// Every rail write in the worker goes through this stepper (KM.14): one
 /// 26 mV grid step per RAIL_STEP_INTERVAL (2.5 s), never a jump.
 static RAIL: std::sync::Mutex<Option<crate::board::nano3s_canaan::RailStepper>> = std::sync::Mutex::new(None);
 const RAIL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// (Re)learns the rail the stepper starts from: the regulator readback,
-/// or rtos_core's bring-up value when the read fails.
+/// or rtos_core's bring-up value when the read fails. A chain re-init also
+/// puts the chips back on the bring-up clock.
 fn rail_seed() {
     use crate::board::nano3s_canaan as canaan;
     let mv = read_rail_mv().unwrap_or(canaan::RTOS_BRINGUP_MV);
@@ -3286,12 +3368,13 @@ fn rail_seed() {
         Some(r) => r.reseed(mv),
         None => *g = Some(canaan::RailStepper::new(mv)),
     }
+    *LAST_SENT_CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = None;
     eprintln!("[nano3s] rail: stepper seeded at {mv} mV");
 }
 
 /// Queues a rail target and records it for the V/F gate. The rail walks
-/// there one step at a time ([rail_poll]); a held clock waits until the
-/// readback reaches the final target. Returns 0 like the IPC call it
+/// there one step at a time ([rail_poll]); a held clock raise goes out only
+/// once the readback shows the final target. Returns 0 like the IPC call it
 /// replaces.
 fn vf_set_voltage(mv: i32, prev_mv: Option<i32>) -> i32 {
     use crate::board::nano3s_canaan as canaan;
@@ -3300,39 +3383,58 @@ fn vf_set_voltage(mv: i32, prev_mv: Option<i32>) -> i32 {
     if clamped != mv {
         eprintln!("[nano3s] rail: request {mv} mV clamped to {clamped} mV (power input profile)");
     }
-    let from = {
+    let (from, target) = {
         let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
         let r = g.get_or_insert_with(|| canaan::RailStepper::new(read_rail_mv().unwrap_or(canaan::RTOS_BRINGUP_MV)));
         let from = r.current();
         r.request(clamped);
-        from
+        (from, r.target())
     };
+    let _ = prev_mv;
     VF_GATE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .note_voltage(clamped, prev_mv.map(|p| p.min(from)).or(Some(from)), std::time::Instant::now());
+        .note_voltage(target, Some(from), std::time::Instant::now());
+    if target != from {
+        eprintln!("[nano3s] rail: walk {from} -> {target} mV (requested {mv} mV)");
+    }
     0
 }
 
-/// Sends the next single-step rail write if one is due. Confirms or nacks
-/// the step in flight first so recorded state follows the applied rail.
-/// Each step sent restarts the V/F gate's wait so a long walk still holds
-/// the clock until the rail is up.
+/// Sends the next single-step rail write if one is due. A step counts as
+/// done only when the DC-DC readback shows it; that progress restarts the
+/// V/F gate's wait. If the readback stays put for RAIL_CONFIRM_TIMEOUT the
+/// walk stops where the rail is and any held clock raise is abandoned. With
+/// no readback at all the step is assumed (KM.14), but the gate still needs
+/// a readback to release a clock raise.
 fn rail_poll() {
     let now = std::time::Instant::now();
+    let mut readback = None;
+    let mut stuck: Option<String> = None;
     {
         let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = g.as_mut()
             && let Some(expected) = r.inflight()
         {
-            match read_rail_mv() {
+            readback = read_rail_mv();
+            match readback {
                 Some(got) if got != r.current() => {
                     if got != expected {
                         eprintln!("[nano3s] rail: confirm sync {expected} -> readback {got} mV");
                     }
                     r.confirm(got, now);
+                    VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).restart_wait(now);
                 }
-                _ if r.inflight_timed_out(now, RAIL_CONFIRM_TIMEOUT) => {
+                Some(got) if r.inflight_timed_out(now, RAIL_CONFIRM_TIMEOUT) => {
+                    let reason = format!(
+                        "rail stuck at {got} mV: step to {expected} mV not seen on the DC-DC readback after {}s (walk to {} mV stopped)",
+                        RAIL_CONFIRM_TIMEOUT.as_secs(),
+                        r.target()
+                    );
+                    r.reseed(got);
+                    stuck = Some(reason);
+                }
+                None if r.inflight_timed_out(now, RAIL_CONFIRM_TIMEOUT) => {
                     eprintln!(
                         "[nano3s] rail: no DC-DC readback after {}s, assuming {expected} mV applied",
                         RAIL_CONFIRM_TIMEOUT.as_secs()
@@ -3342,6 +3444,10 @@ fn rail_poll() {
                 _ => {}
             }
         }
+    }
+    if let Some(reason) = stuck {
+        eprintln!("[nano3s] rail: ERROR {reason}");
+        VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).fail_raise(reason);
     }
     let step = RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|r| r.poll(now));
     if let Some(mv) = step {
@@ -3353,19 +3459,28 @@ fn rail_poll() {
             }
         } else {
             eprintln!("[nano3s] rail: step -> {mv} mV");
-            VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).restart_wait(now);
         }
     }
+    publish_vf_status(readback);
 }
 
-/// Sends a clock change, or holds it while a rail raise is still climbing.
-/// Returns 0 when held, like a sent message, so callers keep their
-/// bookkeeping; [vf_poll] sends it once the rail is up.
+/// Sends a clock change, or holds a clock raise while a rail raise is still
+/// climbing. Returns 0 when held, like a sent message, so callers keep their
+/// bookkeeping; [vf_poll] sends it once the rail is up, or hands back the
+/// old clock if the rail never gets there.
 fn vf_set_mode(freq: &[u32; 4]) -> i32 {
+    let old = last_sent_clock();
     let mut g = VF_GATE.lock().unwrap_or_else(|e| e.into_inner());
     let rail = if g.raise_in_flight() { read_rail_mv() } else { None };
-    match g.gate_mode(*freq, std::time::Instant::now(), rail) {
-        Some(f) => unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) },
+    match g.gate_mode(*freq, old.as_ref(), rail) {
+        Some(f) => {
+            drop(g);
+            let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+            if rc == 0 {
+                note_clock_sent(f);
+            }
+            rc
+        }
         None => {
             eprintln!("[nano3s] vf: clock {freq:?} held until the rail reaches its target (rail now {rail:?} mV)");
             0
@@ -3377,20 +3492,42 @@ fn vf_set_mode(freq: &[u32; 4]) -> i32 {
 /// the throttles must not wait behind an older raise).
 fn vf_set_mode_now(freq: &[u32; 4]) -> i32 {
     VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).cancel_pending();
-    unsafe { nano3s_ipc_set_mode(freq.as_ptr(), 0) }
+    let rc = unsafe { nano3s_ipc_set_mode(freq.as_ptr(), 0) };
+    if rc == 0 {
+        note_clock_sent(*freq);
+    }
+    rc
 }
 
-/// Releases a held clock once the rail readback reaches the target or the
-/// wait times out. Called every worker pass.
-fn vf_poll() {
+/// Sends a held clock raise once the rail readback reaches the target.
+/// If the rail does not get there, the raise is dropped and the clock the
+/// chain is actually running is returned so the worker's bookkeeping can
+/// go back to it. Called every worker pass.
+fn vf_poll() -> Option<[u32; 4]> {
+    use crate::board::nano3s_vf::GatePoll;
     let mut g = VF_GATE.lock().unwrap_or_else(|e| e.into_inner());
     if !g.has_pending() {
-        return;
+        return None;
     }
     let rail = read_rail_mv();
-    if let Some(f) = g.poll(std::time::Instant::now(), rail) {
-        let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
-        eprintln!("[nano3s] vf: rail at {rail:?} mV, sending held clock {f:?} rc={rc}");
+    match g.poll(std::time::Instant::now(), rail) {
+        GatePoll::Send(f) => {
+            drop(g);
+            let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+            if rc == 0 {
+                note_clock_sent(f);
+            }
+            eprintln!("[nano3s] vf: rail at {rail:?} mV, sending held clock {f:?} rc={rc}");
+            None
+        }
+        GatePoll::Abandon { clock, reason } => {
+            drop(g);
+            let keep = last_sent_clock();
+            eprintln!("[nano3s] vf: ERROR {reason}; clock {clock:?} NOT sent, staying on {keep:?}");
+            update_vf_status(|s| s.last_error = Some(reason));
+            keep
+        }
+        GatePoll::Hold | GatePoll::Idle => None,
     }
 }
 
@@ -3519,6 +3656,11 @@ fn run_worker(
     );
     let mut chip_offset_mhz: [i16; CHIP_COUNT] = persisted_tuning.chip_offset_mhz.unwrap_or_default();
     let mut psu_override_max_w = load_psu_override_w();
+    // Saved clock and rail, applied once rtos_core's worker reports in.
+    let mut startup_apply: Option<([u32; 4], Option<i32>)> = Some((startup_pll_freq, startup_voltage_mv.map(|v| v as i32)));
+    // Boot rail check: (expected applied mV, check no earlier than).
+    let mut boot_rail_check: Option<(i32, std::time::Instant)> = None;
+    let mut boot_rail_retried = false;
     let mut last_pd_ceiling_logged_w: Option<f64> = None;
 
     let rc = unsafe { nano3s_ipc_open() };
@@ -3535,16 +3677,10 @@ fn run_worker(
         // rtos_core applies the gradual ramp on its own worker thread.
         // Rail before clock (Canaan's V/F order): the chain climbs from the
         // bring-up clock, so the persisted rail goes first.
-        if let Some(mv) = startup_voltage_mv {
-            let rc = vf_set_voltage(mv as i32, None);
-            if rc != 0 {
-                eprintln!("[nano3s] startup nano3s_ipc_set_voltage_raw failed");
-            }
-        }
-        let rc = vf_set_mode(&startup_pll_freq);
-        if rc != 0 {
-            eprintln!("[nano3s] nano3s_ipc_set_mode failed -- chain will stay at cold bring-up clock");
-        }
+        // Deferred to the first STATUS from rtos_core's mining worker: its
+        // bring-up writes 3496 mV to the DC-DC right before that worker
+        // starts (rtos_core/src/main.c, stage6 "SET_VOLTAGE(3496mV)"), so a
+        // saved rail sent now can be overwritten. See startup_apply below.
         // Only when non-zero: older rtos_core builds abort on this message.
         if chip_offset_mhz.iter().any(|o| *o != 0) {
             let rc = unsafe { nano3s_ipc_set_chip_pll_offset(chip_offset_mhz.as_ptr()) };
@@ -3800,7 +3936,15 @@ fn run_worker(
     loop {
         // Canaan V/F order: a clock held behind a rail raise goes out here.
         rail_poll();
-        vf_poll();
+        if let Some(keep) = vf_poll() {
+            // The rail never reached the raise's target: the worker goes
+            // back to the clock the chain is running, and so does the
+            // saved tuning, so a reboot does not retry the failed mode.
+            last_applied_pll_freq = keep;
+            temp_throttle_base_freq = keep;
+            psu_ceiling_freq = keep;
+            persist_tuning_set(Some(keep), None, None, None);
+        }
         publish_chip_targets(last_applied_pll_freq[0], &chip_offset_mhz, &persisted_chip_offsets, chip_tuner.is_some());
         // Poll for an external pause/resume via MUJINA_CONTROL_FILE,
         // bypassing the scheduler's own pause API.
@@ -4086,6 +4230,19 @@ fn run_worker(
                 if fields.len() != 7 {
                     eprintln!("[nano3s] malformed tune directive (want 7 fields): {s}");
                 } else {
+                    // A manual rail above the power-target loop's range would be
+                    // walked back down by that loop (it clamps to
+                    // POWER_TARGET_MAX_MV), so the mode's rail must win: the
+                    // loop is switched off unless this command sets a new
+                    // power target itself (the API rejects that combination).
+                    if fields[5].is_empty()
+                        && power_target_w.is_some()
+                        && fields[4].parse::<i32>().is_ok_and(|mv| mv > POWER_TARGET_MAX_MV)
+                    {
+                        power_target_w = None;
+                        persist_tuning_clear_power_target();
+                        eprintln!("[nano3s] tuning: power-target loop off, manual rail {} mV is above its {POWER_TARGET_MAX_MV} mV range", fields[4]);
+                    }
                     // Canaan V/F order: rail first on a raise, clock first on a drop.
                     let vf_rail_first = fields[4]
                         .parse::<i32>()
@@ -4479,6 +4636,48 @@ fn run_worker(
 
         let mut st = Nano3sStatus::default();
         if unsafe { nano3s_ipc_get_status(&mut st as *mut _) } == 1 {
+            if let Some((freq, mv)) = startup_apply.take() {
+                rail_seed();
+                if let Some(mv) = mv {
+                    vf_set_voltage(mv, None);
+                    let target = RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.target()).unwrap_or(mv);
+                    update_vf_status(|s| {
+                        s.boot_saved_mv = Some(mv);
+                        s.boot_target_mv = Some(target);
+                    });
+                    boot_rail_check = Some((target, std::time::Instant::now() + Duration::from_secs(5)));
+                    eprintln!("[nano3s] startup: saved rail {mv} mV (walk target {target} mV), clock {freq:?} waits for it");
+                }
+                let rc = vf_set_mode(&freq);
+                if rc != 0 {
+                    eprintln!("[nano3s] nano3s_ipc_set_mode failed -- chain will stay at cold bring-up clock");
+                }
+            }
+            if let Some((target, not_before)) = boot_rail_check
+                && std::time::Instant::now() >= not_before
+                && !vf_busy()
+            {
+                boot_rail_check = None;
+                let got = read_rail_mv();
+                let ok = got.map(|g| (g - target).abs() <= crate::board::nano3s_vf::DCDC_STEP_MV / 2);
+                update_vf_status(|s| {
+                    s.boot_readback_mv = got;
+                    s.boot_rail_ok = ok;
+                });
+                match ok {
+                    Some(true) => eprintln!("[nano3s] startup: boot rail OK, readback {got:?} mV = target {target} mV"),
+                    _ => {
+                        eprintln!("[nano3s] startup: ERROR boot rail readback {got:?} mV, target {target} mV");
+                        if !boot_rail_retried {
+                            boot_rail_retried = true;
+                            rail_seed();
+                            vf_set_voltage(target, None);
+                            vf_set_mode(&last_applied_pll_freq);
+                            boot_rail_check = Some((target, std::time::Instant::now() + Duration::from_secs(5)));
+                        }
+                    }
+                }
+            }
             // Dead-chip watch: one tick per fresh IPC_MSG_STATUS (~15 s;
             // the age drops when a new one lands). Idle, paused, jobless
             // or stale ticks judge nothing, and a chain start, a re-init
@@ -4795,7 +4994,7 @@ fn run_worker(
                 }
             }
 
-            if let Some(target_w) = power_target_w {
+            if let Some(target_w) = power_target_w.filter(|_| !vf_busy()) {
                 let cur_mv = st.voltage_mv as i32;
                 let now = std::time::Instant::now();
 

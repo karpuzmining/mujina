@@ -59,6 +59,7 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(get_board_chip_health))
         .routes(routes!(get_board_chain_stall))
         .routes(routes!(post_board_chip_health_reset))
+        .routes(routes!(get_board_vf_status))
         .routes(routes!(get_board_psu_profile, patch_board_psu_profile))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
@@ -221,6 +222,26 @@ fn validate_board_tuning(req: &BoardTuningRequest) -> Result<(), StatusCode> {
             || u16::try_from(v).is_ok_and(|mv| NANO3S_ENVELOPE.forbidden_voltages_mv.contains(&mv))
         {
             return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    // A rail above the power-target loop's range together with a power
+    // target cannot hold: the loop would walk the rail back down while the
+    // clock waits for it.
+    #[cfg(feature = "nano3s")]
+    if let (Some(v), Some(_)) = (req.voltage_mv, req.power_target_w)
+        && v > crate::board::nano3s::POWER_TARGET_MAX_MV as u32
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // Above the power-input profile's rail limit (3990 mV without the
+    // acknowledged override): refuse up front instead of clamping the rail
+    // under a clock that needs it.
+    #[cfg(feature = "nano3s")]
+    if let Some(v) = req.voltage_mv {
+        let p = crate::board::nano3s_psu::current();
+        // Requests are snapped to the 26 mV grid (3990 lands on 3990).
+        if v > p.limits(crate::board::nano3s_psu::FACTORY_W).rail_max_mv {
+            return Err(StatusCode::FORBIDDEN);
         }
     }
     // Same range check as the dedicated power-target endpoint.
@@ -751,6 +772,36 @@ async fn patch_board_psu_profile(
     {
         let _ = req;
         Err(err(StatusCode::NOT_IMPLEMENTED, "not_implemented"))
+    }
+}
+
+/// Rail and clock gate state: a held clock raise, the rail walk, the DC-DC
+/// readback, the last rail error, and the boot rail check.
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/vf-status",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    responses(
+        (status = OK, description = "Gate and rail state"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "Not a Nano 3S build"),
+    ),
+)]
+async fn get_board_vf_status(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        Ok(Json(serde_json::to_value(crate::board::nano3s::vf_status_snapshot()).unwrap_or_default()))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
     }
 }
 
