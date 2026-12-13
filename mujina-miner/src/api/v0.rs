@@ -53,6 +53,9 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(get_board))
         .routes(routes!(patch_board_tuning))
         .routes(routes!(patch_board_chip_clocks))
+        .routes(routes!(get_board_chip_targets, patch_board_chip_targets))
+        .routes(routes!(post_board_chip_targets_save))
+        .routes(routes!(post_board_chip_targets_revert))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
         .routes(routes!(get_board_psu, patch_board_psu))
@@ -339,6 +342,155 @@ async fn patch_board_chip_clocks(
     #[cfg(not(feature = "nano3s"))]
     {
         let _ = req;
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Request body for PATCH /boards/{name}/chip-targets.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct ChipTargetsRequest {
+    /// Absolute per-chip clock targets in MHz, one per chip.
+    pub targets_mhz: Vec<u32>,
+}
+
+fn board_known(state: &SharedState, name: &str) -> bool {
+    state
+        .board_registry
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .boards()
+        .into_iter()
+        .any(|b| b.name == name)
+}
+
+/// Per-chip tuning station state: base clock, applied and saved absolute
+/// per-chip targets, dirty flags, and whether IX Tech's auto ChipTuner runs.
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/chip-targets",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    responses(
+        (status = OK, description = "Station state"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = SERVICE_UNAVAILABLE, description = "Worker has not published yet"),
+        (status = NOT_IMPLEMENTED, description = "No per-chip clocks on this build"),
+    ),
+)]
+async fn get_board_chip_targets(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        let snap = crate::board::nano3s::chip_targets_snapshot().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        serde_json::to_value(snap).map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Apply absolute per-chip targets live (not saved). Targets above the
+/// 432 MHz gate need the PSU override; the answer is then 403
+/// {"error":"ack_required"}. Turns IX Tech's auto ChipTuner off.
+#[utoipa::path(
+    patch,
+    path = "/boards/{name}/chip-targets",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    request_body = ChipTargetsRequest,
+    responses(
+        (status = OK, description = "Targets queued"),
+        (status = BAD_REQUEST, description = "Wrong count or a target out of range"),
+        (status = FORBIDDEN, description = "A target is above the gate without the PSU override"),
+        (status = NOT_FOUND, description = "Board not found"),
+        (status = NOT_IMPLEMENTED, description = "No per-chip clocks on this build"),
+    ),
+)]
+async fn patch_board_chip_targets(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+    Json(req): Json<ChipTargetsRequest>,
+) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    let err = |c: StatusCode, e: &str| (c, Json(serde_json::json!({ "error": e })));
+    if !board_known(&state, &name) {
+        return Err(err(StatusCode::NOT_FOUND, "not_found"));
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        use crate::board::nano3s as n;
+        let targets: [u32; n::CHIP_COUNT] =
+            req.targets_mhz.try_into().map_err(|_| err(StatusCode::BAD_REQUEST, "need_12_targets"))?;
+        if targets.iter().any(|t| *t > n::STATION_GATE_MHZ) && !n::psu_override_active() {
+            return Err(err(StatusCode::FORBIDDEN, "ack_required"));
+        }
+        let base = n::chip_targets_snapshot().map(|s| s.base_mhz).unwrap_or(0);
+        if base == 0 || n::station_offsets(base, &targets).is_none() {
+            return Err(err(StatusCode::BAD_REQUEST, "out_of_range"));
+        }
+        n::write_chip_targets_command(targets).map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "io"))?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        let _ = req;
+        Err(err(StatusCode::NOT_IMPLEMENTED, "not_implemented"))
+    }
+}
+
+/// Save the live per-chip targets to tuning.conf.
+#[utoipa::path(
+    post,
+    path = "/boards/{name}/chip-targets/save",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    responses((status = OK, description = "Save queued"), (status = NOT_FOUND, description = "Board not found")),
+)]
+async fn post_board_chip_targets_save(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::write_chip_targets_save().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Go back to the saved per-chip targets.
+#[utoipa::path(
+    post,
+    path = "/boards/{name}/chip-targets/revert",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    responses((status = OK, description = "Revert queued"), (status = NOT_FOUND, description = "Board not found")),
+)]
+async fn post_board_chip_targets_revert(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        crate::board::nano3s::write_chip_targets_revert().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StatusCode::OK)
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
         Err(StatusCode::NOT_IMPLEMENTED)
     }
 }

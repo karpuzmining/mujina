@@ -1964,6 +1964,106 @@ pub(crate) fn write_auto_tune_command(
     std::fs::write(MUJINA_CONTROL_FILE, line)
 }
 
+/// Per-chip tuning station (Karpuz Mod): absolute per-chip MHz targets on
+/// top of IX Tech's per-chip offsets. Applied live without saving; save
+/// writes them to tuning.conf, revert goes back to the saved set. A manual
+/// target turns IX Tech's Stage 2 ChipTuner off, the same as a manual
+/// offset does, so manual targets always win.
+pub(crate) const STATION_MIN_MHZ: u32 = 174;
+pub(crate) const STATION_MAX_MHZ: u32 = 520;
+/// Per-chip clocks above this need the PSU override (IX Tech's watt
+/// override) to be set, the same gate KM.14 used.
+pub(crate) const STATION_GATE_MHZ: u32 = 432;
+
+#[derive(Clone, Debug, Default, serde::Serialize, utoipa::ToSchema)]
+pub(crate) struct ChipTargetsSnapshot {
+    /// Board base clock (domain 0), MHz.
+    pub base_mhz: u32,
+    pub applied_mhz: Vec<u32>,
+    pub saved_mhz: Vec<u32>,
+    pub dirty: Vec<bool>,
+    pub any_dirty: bool,
+    /// IX Tech's automatic per-chip tuner is running.
+    pub chip_tuner_active: bool,
+    pub psu_override: bool,
+    pub gate_mhz: u32,
+    pub min_mhz: u32,
+    pub max_mhz: u32,
+    pub offset_min_mhz: i16,
+    pub offset_max_mhz: i16,
+}
+
+static CHIP_TARGETS_SNAP: std::sync::Mutex<Option<ChipTargetsSnapshot>> = std::sync::Mutex::new(None);
+
+pub(crate) fn chip_targets_snapshot() -> Option<ChipTargetsSnapshot> {
+    CHIP_TARGETS_SNAP.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn abs_targets(base: u32, offsets: &[i16; CHIP_COUNT]) -> Vec<u32> {
+    offsets.iter().map(|o| (base as i64 + *o as i64).max(0) as u32).collect()
+}
+
+fn publish_chip_targets(base: u32, applied: &[i16; CHIP_COUNT], saved: &[i16; CHIP_COUNT], tuner: bool) {
+    let dirty: Vec<bool> = applied.iter().zip(saved.iter()).map(|(a, s)| a != s).collect();
+    let snap = ChipTargetsSnapshot {
+        base_mhz: base,
+        applied_mhz: abs_targets(base, applied),
+        saved_mhz: abs_targets(base, saved),
+        any_dirty: dirty.iter().any(|d| *d),
+        dirty,
+        chip_tuner_active: tuner,
+        psu_override: psu_override_active(),
+        gate_mhz: STATION_GATE_MHZ,
+        min_mhz: STATION_MIN_MHZ,
+        max_mhz: STATION_MAX_MHZ,
+        offset_min_mhz: *CHIP_OFFSET_RANGE_MHZ.start(),
+        offset_max_mhz: *CHIP_OFFSET_RANGE_MHZ.end(),
+    };
+    *CHIP_TARGETS_SNAP.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap);
+}
+
+/// True while the PSU override (user watt cap) is set.
+pub(crate) fn psu_override_active() -> bool {
+    load_psu_override_w().is_some()
+}
+
+/// Offsets for absolute targets against a base clock, or None if a target
+/// is outside 174..520 MHz or the offset range.
+pub(crate) fn station_offsets(base: u32, targets: &[u32; CHIP_COUNT]) -> Option<[i16; CHIP_COUNT]> {
+    let mut out = [0i16; CHIP_COUNT];
+    for (i, t) in targets.iter().enumerate() {
+        if !(STATION_MIN_MHZ..=STATION_MAX_MHZ).contains(t) {
+            return None;
+        }
+        let o = *t as i64 - base as i64;
+        let o = i16::try_from(o).ok()?;
+        if !CHIP_OFFSET_RANGE_MHZ.contains(&o) {
+            return None;
+        }
+        out[i] = o;
+    }
+    Some(out)
+}
+
+/// Queues live per-chip targets (not saved).
+pub(crate) fn write_chip_targets_command(targets: [u32; CHIP_COUNT]) -> std::io::Result<()> {
+    let body: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+    std::fs::write(MUJINA_CONTROL_FILE, format!("chip_targets:{}", body.join(",")))
+}
+
+pub(crate) fn write_chip_targets_save() -> std::io::Result<()> {
+    std::fs::write(MUJINA_CONTROL_FILE, "chip_targets_save")
+}
+
+pub(crate) fn write_chip_targets_revert() -> std::io::Result<()> {
+    std::fs::write(MUJINA_CONTROL_FILE, "chip_targets_revert")
+}
+
+fn parse_chip_targets(s: &str) -> Option<[u32; CHIP_COUNT]> {
+    let v: Vec<u32> = s.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    v.try_into().ok()
+}
+
 /// Queues a `chip_offset:a,b,...` directive (per-chip clock offsets, MHz)
 /// and persists it. Shares the single-slot control file: space calls >= 5 s.
 pub(crate) fn write_chip_offset_command(offset_mhz: [i16; CHIP_COUNT]) -> std::io::Result<()> {
@@ -3486,6 +3586,7 @@ fn run_worker(
     loop {
         // Canaan V/F order: a clock held behind a rail raise goes out here.
         vf_poll();
+        publish_chip_targets(last_applied_pll_freq[0], &chip_offset_mhz, &persisted_chip_offsets, chip_tuner.is_some());
         // Poll for an external pause/resume via MUJINA_CONTROL_FILE,
         // bypassing the scheduler's own pause API.
         match read_and_clear_control_file().as_deref() {
@@ -3513,6 +3614,47 @@ fn run_worker(
                 is_idle = false;
                 manual_pause = false;
                 eprintln!("[nano3s] manual RESUME via {MUJINA_CONTROL_FILE} (reapplied pll_freq={last_applied_pll_freq:?} voltage_mv={last_applied_voltage_mv:?})");
+            }
+            Some(s) if s.starts_with("chip_targets:") => match parse_chip_targets(&s["chip_targets:".len()..]) {
+                Some(t) => match station_offsets(last_applied_pll_freq[0], &t) {
+                    Some(o) => {
+                        let rc = unsafe { nano3s_ipc_set_chip_pll_offset(o.as_ptr()) };
+                        if rc != 0 {
+                            eprintln!("[nano3s] station: nano3s_ipc_set_chip_pll_offset failed");
+                        } else {
+                            chip_offset_mhz = o;
+                            eprintln!("[nano3s] station: live targets {t:?} MHz (offsets {o:?}, not saved)");
+                            if chip_tuner.take().is_some() {
+                                persist_chip_tune(false);
+                                persisted_tuning.chip_tune = false;
+                                auto_tuner.set_chip_status(None);
+                                eprintln!("[nano3s] per-chip tuner off (manual station targets)");
+                            }
+                        }
+                    }
+                    None => eprintln!("[nano3s] station: targets {t:?} out of range for base {} MHz", last_applied_pll_freq[0]),
+                },
+                None => eprintln!("[nano3s] malformed chip_targets directive: {s}"),
+            },
+            Some("chip_targets_save") => {
+                persisted_chip_offsets = chip_offset_mhz;
+                if chip_offset_mhz.iter().all(|o| *o == 0) {
+                    update_tuning_conf(|cfg| cfg.chip_offset_mhz = None);
+                } else {
+                    persist_chip_offsets(chip_offset_mhz);
+                }
+                eprintln!("[nano3s] station: saved offsets {chip_offset_mhz:?}");
+            }
+            Some("chip_targets_revert") => {
+                if chip_offset_mhz != persisted_chip_offsets {
+                    let rc = unsafe { nano3s_ipc_set_chip_pll_offset(persisted_chip_offsets.as_ptr()) };
+                    if rc != 0 {
+                        eprintln!("[nano3s] station: revert nano3s_ipc_set_chip_pll_offset failed");
+                    } else {
+                        chip_offset_mhz = persisted_chip_offsets;
+                        eprintln!("[nano3s] station: reverted to saved offsets {persisted_chip_offsets:?}");
+                    }
+                }
             }
             Some(s) if s.starts_with("chip_offset:") => match parse_chip_offsets(&s["chip_offset:".len()..]) {
                 // All-zero only goes out if non-zero offsets went out before
@@ -5414,6 +5556,27 @@ mod tests {
         assert_eq!(cfg.auto_tune_profile, None);
         assert!(!cfg.chip_tune);
         assert_eq!(cfg.chip_offset_mhz, None);
+    }
+
+    #[test]
+    fn station_offsets_map_absolute_targets_onto_ix_offsets() {
+        let mut t = [302u32; CHIP_COUNT];
+        t[0] = 352;
+        t[11] = 174;
+        let o = station_offsets(302, &t).expect("in range");
+        assert_eq!(o[0], 50);
+        assert_eq!(o[11], -128);
+        assert_eq!(o[5], 0);
+        t[3] = 353; // +51 is past IX Tech's +50 offset limit
+        assert!(station_offsets(302, &t).is_none());
+        let low = [173u32; CHIP_COUNT];
+        assert!(station_offsets(200, &low).is_none());
+        assert_eq!(parse_chip_targets("302,302,302,302,302,302,302,302,302,302,302,352"), Some({
+            let mut x = [302u32; CHIP_COUNT];
+            x[11] = 352;
+            x
+        }));
+        assert!(parse_chip_targets("302,302").is_none());
     }
 
     #[test]

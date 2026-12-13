@@ -1803,15 +1803,18 @@
     <div class="msg" id="tuneMsg"></div>
   </div>
   <div id="chipOffsetSection" style="display:none;margin-top:16px">
-    <div class="sec">Per-Chip MHz Offsets<span class="sec-sub">manual clock offset per ASIC (-150 to +50 MHz)</span></div>
+    <div class="sec">Per-Chip Tuning Station<span class="sec-sub">absolute MHz per ASIC, apply live, save or revert</span></div>
     <div class="card" style="max-width:560px">
       <small style="color:var(--dim);display:block;margin-bottom:10px">
-        Applying manual per-chip offsets switches the board to Manual mode and disables Auto Tuner (which otherwise manages per-chip offsets automatically in Stage 2).
+        Targets are absolute per-chip clocks (174 to 520 MHz, and within -150 to +50 MHz of the base clock). Apply Live sends them now without saving. Save keeps them across reboots. Revert goes back to the saved set. Manual targets turn the Auto Tuner's per-chip stage off. Targets above 432 MHz need the PSU override.
       </small>
+      <div id="stationInfo" style="font-size:12px;color:var(--dim);margin-bottom:8px">loading station...</div>
       <div id="chipOffsetGrid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px"></div>
-      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px">
-        <button class="btn" id="chipOffsetReset" type="button">Reset to 0</button>
-        <button class="btn pri wbtn" id="chipOffsetApply" type="button">Apply Chip Offsets</button>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
+        <button class="btn" id="chipOffsetReset" type="button">Set All to Base</button>
+        <button class="btn" id="stationRevert" type="button">Revert</button>
+        <button class="btn" id="stationSave" type="button">Save</button>
+        <button class="btn pri wbtn" id="chipOffsetApply" type="button">Apply Live</button>
       </div>
       <div class="msg" id="chipOffsetMsg"></div>
     </div>
@@ -3516,64 +3519,104 @@ async function applyTuning() {
   } catch (e) { setMsg('tuneMsg', 'tuning failed (' + e.message + ')'); }
 }
 
+let STATION = null;
+function stationUrl(name, tail) { return '/api/v0/boards/' + encodeURIComponent(name) + '/chip-targets' + (tail || ''); }
+async function pollStation() {
+  const name = activeName();
+  if (!name || !$('chipOffsetGrid')) return;
+  try {
+    const r = await fetch(stationUrl(name), { cache: 'no-store' });
+    if (!r.ok) return;
+    STATION = await r.json();
+    renderChipOffsetInputs();
+  } catch (e) {}
+}
+setInterval(pollStation, 3000);
+
+function stationBounds(s) {
+  const lo = Math.max(s.min_mhz, s.base_mhz + s.offset_min_mhz);
+  const hi = Math.min(s.max_mhz, s.base_mhz + s.offset_max_mhz);
+  return [lo, hi];
+}
+
 function renderChipOffsetInputs() {
   const grid = $('chipOffsetGrid');
   if (!grid) return;
-  const count = (CHIP_OFFSETS && CHIP_OFFSETS.length > 0) ? CHIP_OFFSETS.length : 12;
-  if (grid.children.length === count) {
+  const s = STATION;
+  if (!s || !s.applied_mhz) { if ($('stationInfo')) $('stationInfo').textContent = 'waiting for the miner...'; return; }
+  const count = s.applied_mhz.length;
+  const [lo, hi] = stationBounds(s);
+  $('stationInfo').textContent = 'Base ' + s.base_mhz + ' MHz, range ' + lo + ' to ' + hi + ' MHz'
+    + (s.any_dirty ? ', unsaved changes' : ', saved')
+    + (s.chip_tuner_active ? ', Auto Tuner per-chip stage running' : '')
+    + (s.psu_override ? ', PSU override on' : '');
+  if (grid.children.length !== count) {
+    let html = '';
     for (let i = 0; i < count; i++) {
-      const inp = $('chipOffset' + i);
-      if (inp && document.activeElement !== inp) {
-        inp.value = (CHIP_OFFSETS && CHIP_OFFSETS[i] != null) ? CHIP_OFFSETS[i] : 0;
-      }
+      html += '<label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)">'
+        + '<span id="stationLbl' + i + '">C' + i + '</span>'
+        + '<input type="number" id="chipOffset' + i + '" step="1" autocomplete="off" style="width:100%">'
+        + '</label>';
     }
-    return;
+    grid.innerHTML = html;
   }
-  let html = '';
   for (let i = 0; i < count; i++) {
-    const val = (CHIP_OFFSETS && CHIP_OFFSETS[i] != null) ? CHIP_OFFSETS[i] : 0;
-    html += '<label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)">'
-      + '<span>C' + i + '</span>'
-      + '<input type="number" id="chipOffset' + i + '" min="-150" max="50" step="1" value="' + val + '" autocomplete="off" style="width:100%">'
-      + '</label>';
+    const inp = $('chipOffset' + i);
+    inp.min = lo; inp.max = hi;
+    if (document.activeElement !== inp && !inp.dataset.edited) inp.value = s.applied_mhz[i];
+    const over = (+inp.value) > s.gate_mhz;
+    inp.style.borderColor = over ? (s.psu_override ? 'var(--amber, #e0a030)' : 'var(--red, #e04040)') : '';
+    $('stationLbl' + i).textContent = 'C' + i + (s.dirty[i] ? ' (saved ' + s.saved_mhz[i] + ')' : '');
   }
-  grid.innerHTML = html;
 }
 
 function resetChipOffsets() {
-  const grid = $('chipOffsetGrid');
-  if (!grid) return;
-  for (let i = 0; i < grid.children.length; i++) {
-    const inp = $('chipOffset' + i);
-    if (inp) inp.value = 0;
-  }
-  setMsg('chipOffsetMsg', 'reset to 0 (click Apply Chip Offsets to send)');
+  const s = STATION; if (!s) return;
+  for (let i = 0; i < s.applied_mhz.length; i++) { const inp = $('chipOffset' + i); if (inp) { inp.value = s.base_mhz; inp.dataset.edited = '1'; } }
+  setMsg('chipOffsetMsg', 'all chips set to the base clock (click Apply Live to send)');
 }
 
 async function applyChipOffsets() {
-  const name = activeName(), caps = activeCaps();
+  const name = activeName();
   if (!name) { setMsg('chipOffsetMsg', 'no active board'); return; }
+  const s = STATION;
+  if (!s) { setMsg('chipOffsetMsg', 'station not loaded yet'); return; }
   if (writeBusy('chipOffsetMsg')) return;
-  const grid = $('chipOffsetGrid');
-  const count = grid ? grid.children.length : 12;
-  const offsets = [];
-  for (let i = 0; i < count; i++) {
+  const [lo, hi] = stationBounds(s);
+  const targets = [];
+  for (let i = 0; i < s.applied_mhz.length; i++) {
     const inp = $('chipOffset' + i);
-    let v = inp ? Math.round(+inp.value || 0) : 0;
-    if (v < -150) v = -150;
-    if (v > 50) v = 50;
-    if (inp) inp.value = v;
-    offsets.push(v);
+    let v = Math.round(+inp.value || s.base_mhz);
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    inp.value = v;
+    targets.push(v);
   }
-  const url = (caps && safeUrl(caps.tuner)) ? caps.tuner : ('/api/v0/boards/' + encodeURIComponent(name) + '/tuner');
-  setMsg('chipOffsetMsg', 'applying…');
+  if (targets.some(t => t > s.gate_mhz) && !s.psu_override) {
+    setMsg('chipOffsetMsg', 'targets above ' + s.gate_mhz + ' MHz need the PSU override');
+    return;
+  }
+  setMsg('chipOffsetMsg', 'applying...');
   lockWrites();
   try {
-    await sendJson('PATCH', url, { chip_offsets: offsets });
-    setMsg('chipOffsetMsg', 'applied: per-chip MHz offsets  (Manual mode)', true);
-    await pollOwnerTune();
-    setTimeout(pollOwnerTune, 1000);
-  } catch (e) { setMsg('chipOffsetMsg', 'chip offsets failed (' + e.message + ')'); }
+    await sendJson('PATCH', stationUrl(name), { targets_mhz: targets });
+    for (let i = 0; i < targets.length; i++) delete $('chipOffset' + i).dataset.edited;
+    setMsg('chipOffsetMsg', 'applied live, not saved (Save keeps them across reboots)', true);
+    setTimeout(pollStation, 1500);
+  } catch (e) { setMsg('chipOffsetMsg', 'apply failed (' + e.message + ')'); }
+}
+
+async function stationPost(tail, okText) {
+  const name = activeName();
+  if (!name) { setMsg('chipOffsetMsg', 'no active board'); return; }
+  if (writeBusy('chipOffsetMsg')) return;
+  lockWrites();
+  try {
+    await sendJson('POST', stationUrl(name, tail), {});
+    for (let i = 0; i < 12; i++) { const inp = $('chipOffset' + i); if (inp) delete inp.dataset.edited; }
+    setMsg('chipOffsetMsg', okText, true);
+    setTimeout(pollStation, 1500);
+  } catch (e) { setMsg('chipOffsetMsg', 'failed (' + e.message + ')'); }
 }
 
 // ---- Fan ----
@@ -4448,6 +4491,8 @@ $('tunePreset').addEventListener('change', syncTunePreset);
 $('tuneApply').addEventListener('click', applyTuning);
 $('chipOffsetApply').addEventListener('click', applyChipOffsets);
 $('chipOffsetReset').addEventListener('click', resetChipOffsets);
+$('stationSave').addEventListener('click', () => stationPost('/save', 'saved: these targets come back after a reboot'));
+$('stationRevert').addEventListener('click', () => stationPost('/revert', 'reverted to the saved targets'));
 $('fanMode').addEventListener('change', syncFanMode);
 $('fanApply').addEventListener('click', applyFan);
 $('curveAddPoint').addEventListener('click', addCurvePoint);
