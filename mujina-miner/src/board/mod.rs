@@ -1,9 +1,14 @@
+pub(crate) mod a3197s;
 pub(crate) mod bitaxe;
 pub(crate) mod cpu;
 pub(crate) mod emberone00;
 #[cfg(feature = "nano3s")]
 pub(crate) mod nano3s;
 pub(crate) mod nano3s_auto_tune;
+pub(crate) mod nano3s_canaan;
+pub(crate) mod nano3s_psu;
+pub(crate) mod nano3s_dead_chip;
+pub(crate) mod nano3s_chain_stall;
 #[cfg(feature = "nano3s")]
 pub(crate) mod nano3s_display_image;
 pub(crate) mod nano3s_tuner_core;
