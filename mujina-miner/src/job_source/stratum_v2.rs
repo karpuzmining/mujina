@@ -81,7 +81,15 @@ pub struct StratumV2Source {
     session: Option<SessionState>,
     /// Endpoint a pool's `Reconnect` named for the next connection attempt.
     reconnect_to: Option<(String, u16)>,
+    /// Shares in a row the pool did not answer (reset by any answer).
+    no_reply_streak: u32,
 }
+
+/// Unanswered shares in a row before the session is torn down and rebuilt.
+/// A pool that keeps the TCP session open but stops answering would
+/// otherwise leave this slot submitting into nothing (seen on rc1: the SV2
+/// slot's accepted count froze while the connection looked up).
+const NO_REPLY_RECONNECT: u32 = 8;
 
 /// Settings a [`StratumV2Source`] is created with.
 #[derive(Debug, Clone)]
@@ -196,6 +204,7 @@ impl StratumV2Source {
             shutdown,
             session: None,
             reconnect_to: None,
+            no_reply_streak: 0,
         }
     }
 
@@ -629,6 +638,12 @@ impl StratumV2Source {
             ClientEvent::SharesNoReply { count } => {
                 warn!(count, "Pool did not answer shares in time");
                 let _ = self.event_tx.try_send(SourceEvent::ShareNoReply(count));
+                self.no_reply_streak = self.no_reply_streak.saturating_add(count);
+                if self.no_reply_streak >= NO_REPLY_RECONNECT {
+                    let n = self.no_reply_streak;
+                    self.no_reply_streak = 0;
+                    bail!("pool left {n} shares in a row unanswered; rebuilding the session");
+                }
             }
 
             ClientEvent::SubmitSharesSuccess {
@@ -647,6 +662,7 @@ impl StratumV2Source {
                         );
                         return Ok(());
                     }
+                    self.no_reply_streak = 0;
                     debug!(
                         channel_id,
                         last_seq = last_sequence_number,
@@ -682,6 +698,7 @@ impl StratumV2Source {
                         );
                         return Ok(());
                     }
+                    self.no_reply_streak = 0;
                     warn!(
                         channel_id,
                         seq = sequence_number,
