@@ -1621,7 +1621,13 @@
     }
     body.theme-dune #boardSparkLine { stroke: #ffd070 !important; }
     body.theme-dune #boardSparkGrad stop { stop-color: #ff8c24 !important; }
-  </style>
+      /* Pool latency: green under 100 ms, amber 100-300 ms, red over 300 ms or no reply. */
+    .plat { display:inline-flex; align-items:center; gap:6px; }
+    .plat::before { content:""; width:8px; height:8px; border-radius:50%; flex:none; background:currentColor; box-shadow:0 0 6px currentColor; }
+    .poollist .prow-live .pmeta.plat-green, .plat-green { color:var(--green); opacity:1; }
+    .poollist .prow-live .pmeta.plat-amber, .plat-amber { color:var(--amber); opacity:1; }
+    .poollist .prow-live .pmeta.plat-red, .plat-red { color:var(--mag); opacity:1; }
+</style>
 <script src="/auth.js"></script>
 </head>
 <body>
@@ -3222,6 +3228,10 @@ function renderPoolTarget(el, d, pools) {
     if (p.accepted != null) statParts.push(p.accepted + ' sh');
     if (p.difficulty && p.difficulty !== '—') statParts.push('diff ' + p.difficulty);
     if (statParts.length) right.appendChild(mk('span', 'pool-item-stats', statParts.join(' · ')));
+    const lat = poolLatency(p);
+    const latEl = mk('span', 'pool-item-stats ' + lat.cls, lat.text);
+    latEl.title = lat.title;
+    right.appendChild(latEl);
     const w = Number(p.weight) || 0;
     right.appendChild(mk('span', 'pool-item-weight' + (w === 0 ? ' backup' : ''), w === 0 ? '0% BACKUP' : (w + '%')));
     item.append(left, right);
@@ -3230,6 +3240,32 @@ function renderPoolTarget(el, d, pools) {
   el.appendChild(wrap);
 }
 
+// Pool latency. Colour comes from the share answer time (p95 when there
+// are enough answers, else the average), or the connect round trip before
+// the first answer. A pool that is down or has stopped answering is red.
+function latencyGrade(ms) {
+  if (ms == null || !isFinite(ms)) return 'red';
+  if (ms < 100) return 'green';
+  if (ms <= 300) return 'amber';
+  return 'red';
+}
+function poolLatency(p) {
+  const l = (p && p.latency_ms) || {};
+  const n = Number(l.share_samples) || 0;
+  const key = n >= 5 ? l.share_p95 : (n > 0 ? l.share_avg : l.connect);
+  const down = !(p && p.connected);
+  const cls = 'plat plat-' + (down ? 'red' : latencyGrade(key));
+  const ms = v => (v == null ? '--' : v + ' ms');
+  let text;
+  if (down) text = 'latency: no reply';
+  else if (n > 0) text = 'share ' + ms(l.share_last) + ' · avg ' + ms(l.share_avg) + ' · p95 ' + ms(l.share_p95);
+  else if (l.connect != null) text = 'connect ' + ms(l.connect);
+  else text = 'latency --';
+  const title = 'Connect ' + ms(l.connect) + ', handshake ' + ms(l.handshake)
+    + '; share answer last ' + ms(l.share_last) + ', avg ' + ms(l.share_avg) + ', p95 ' + ms(l.share_p95)
+    + ' over ' + n + ' shares' + (l.share_no_reply ? ('; ' + l.share_no_reply + ' with no reply') : '');
+  return { cls: cls, text: text, title: title };
+}
 function renderFleet(d) {
   const f = d.fleet;
   $('fleetsub').textContent = f.boards_online + ' BOARD' + (f.boards_online === 1 ? '' : 'S') + ' REPORTING';

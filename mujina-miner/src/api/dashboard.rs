@@ -250,6 +250,7 @@ async fn serve_data(
                 "rejected": s.rejected,
                 "hashrate_10m_ghs": round2(s.hashrate_10m as f64 / 1e9),
                 "hashrate_1h_ghs": round2(s.hashrate_1h as f64 / 1e9),
+                "latency_ms": s.latency_ms,
             })
         })
         .collect();
