@@ -1632,6 +1632,7 @@ mod tests {
             pool_difficulty: None,
             low_diff: 0,
             last_error: None,
+            latency: crate::pool_latency::LatencyTracker::new(),
         })
     }
 
@@ -1900,7 +1901,7 @@ mod tests {
     #[test]
     fn pool_latency_reaches_the_telemetry() {
         let mut sched = Scheduler::new();
-        let a = add_source(&mut sched, "pool-0", 100, true);
+        let a = add_pool(&mut sched, "pool-0", 100, true);
         let src = &mut sched.sources[a];
         src.note_link_timing(&SourceEvent::Connected {
             connect_ms: Some(23),
