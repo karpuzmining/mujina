@@ -2,7 +2,7 @@
   "schema": 1,
   "model": "avalon-nano-3s",
   "source": "https://github.com/karpuzmining/mujina",
-  "updated": "2026-12-09T00:35:19Z",
+  "updated": "2026-12-13T22:00:00Z",
   "releases": [
     {
       "version": "v5.2.0-Nano3s-MujinaKM.14",
@@ -24,6 +24,51 @@
           "kdimg_size": 129232128,
           "site": {
             "mirror_url": "https://karpuzmining.com/wp-content/uploads/mujina/v5.2.0-Nano3s-MujinaKM.14/nano3s-mujinakm-v5.2.0-14.kdimg.gz"
+          }
+        }
+      ]
+    },
+    {
+      "version": "v5.3.0-ixtech-sv2-canaan",
+      "channel": "prerelease",
+      "karpuz_flash_tested": false,
+      "published": "2026-12-13T22:00:00Z",
+      "commit": "3bbc880a0dcd154353e601a221d55fc34796f4ab",
+      "title": "IX Tech Mujina v5.3.0 + Stratum V2 + Canaan clock order, full flash image (Nano 3S)",
+      "notes_md": "IX Tech's official Mujina v5.3.0 (https://github.com/IxTechCrypto/mujina/releases/tag/v5.3.0) with two additions from karpuzmining: Stratum V2 pool support (stratum2+tcp://, building on work by Jayr (jayrmotta) and rkuester) and Canaan's official voltage/clock order (the core rail is raised before the clock goes up, and the clock comes down before the rail drops). Full SPI-NAND image for a USB flash from the K230 BootROM, so it can be flashed on stock Canaan units as well as units already running Mujina. Flashing it erases the whole miner, including /data (Wi-Fi, pool settings and the unit's factory calibration). SSH stays closed until you add a key. Untested: this image has not been flashed on a real unit yet. Credit: Mujina by IX Tech (IxTechCrypto) and the Mujina authors. License: GPL-3.0-or-later.",
+      "release_url": "https://github.com/IxTechCrypto/mujina/releases/tag/v5.3.0",
+      "source_url": "https://github.com/karpuzmining/mujina/tree/flasher-v5.3.0-ixtech-sv2-canaan",
+      "upstream": {
+        "name": "IX Tech (IxTechCrypto)",
+        "release": "v5.3.0",
+        "release_url": "https://github.com/IxTechCrypto/mujina/releases/tag/v5.3.0",
+        "commit": "a2149169b7d77af02997cc71d6029d542756d39f"
+      },
+      "additions": [
+        {
+          "name": "Stratum V2",
+          "branch": "https://github.com/karpuzmining/mujina/tree/upstream-sv2-v2",
+          "commit": "8970d058191474edd781414d118a4be316c7651e"
+        },
+        {
+          "name": "Canaan V/F order",
+          "branch": "https://github.com/karpuzmining/mujina/tree/upstream-canaan-clock-order",
+          "commit": "4ea87d093bcdbcc6a3c45c9e6f03a4a52602b783"
+        }
+      ],
+      "license": "GPL-3.0-or-later",
+      "assets": [
+        {
+          "kind": "kdimg",
+          "name": "nano3s-mujina-v5.3.0-ixtech-sv2-canaan.kdimg.gz",
+          "url": "https://karpuzmining.com/wp-content/uploads/mujina/v5.3.0-ixtech-sv2-canaan/nano3s-mujina-v5.3.0-ixtech-sv2-canaan.kdimg.gz",
+          "sha256": "d2549018aab7ca783d08b0283c254964945fb1dbced6bc28469cfa3ecf34bf09",
+          "size": 46251814,
+          "compression": "gzip",
+          "kdimg_sha256": "4363f793f5660ddb2970bb83bf4e3eb4e7a5dd3b2bd5cf38fe686ca86d9e1fd3",
+          "kdimg_size": 129232128,
+          "site": {
+            "mirror_url": "https://karpuzmining.com/wp-content/uploads/mujina/v5.3.0-ixtech-sv2-canaan/nano3s-mujina-v5.3.0-ixtech-sv2-canaan.kdimg.gz"
           }
         }
       ]
