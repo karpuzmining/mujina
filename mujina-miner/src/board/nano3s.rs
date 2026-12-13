@@ -32,6 +32,7 @@
 //! - version/ntime/nbits are stored as plain native (little-endian on
 //!   this riscv64 target) `u32` words, no swap.
 
+use super::nano3s_psu as psu;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1371,30 +1372,44 @@ fn max_psu_override_w(bus_v: f64) -> f64 {
 /// particular charger. `None` (the default/cleared state) means "trust
 /// auto-detection." Persisted so it survives reboots, same pattern as
 /// [`TUNING_CONF_PATH`].
-const PSU_CONF_PATH: &str = "/data/userconfig/psu.conf";
 
+/// IX's watt ceiling, derived from the KM PSU profile in psu.conf: the
+/// override cap while the acknowledged override is on, the declared rating
+/// for an aftermarket or direct-DC supply, otherwise none (PD auto-detect).
 fn load_psu_override_w() -> Option<f64> {
-    let contents = std::fs::read_to_string(PSU_CONF_PATH).ok()?;
-    contents
-        .lines()
-        .find_map(|line| line.strip_prefix("override_max_w="))
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|w| w.is_finite() && *w > 0.0)
+    let p = psu::PsuProfile::load(std::path::Path::new(psu::PSU_CONF_PATH));
+    if p.override_active() {
+        return Some(p.limits(psu::FACTORY_W).cap_w);
+    }
+    match p.psu_type {
+        psu::PsuType::FactoryUsbC => None,
+        _ => Some(p.effective_declared_w()),
+    }
 }
 
+/// Legacy IX watt override (PATCH /psu): stored as an aftermarket USB-C
+/// profile declaring that rating, or back to the factory supply on clear.
 fn write_psu_override_w(override_max_w: Option<f64>) {
-    let out = match override_max_w {
-        Some(w) => format!("override_max_w={w}\n"),
-        None => String::new(),
-    };
-    let tmp_path = format!("{PSU_CONF_PATH}.tmp");
-    if let Err(e) = std::fs::write(&tmp_path, out) {
-        eprintln!("[nano3s] failed to write {tmp_path}: {e}");
-        return;
+    let r = psu::update(|p| match override_max_w {
+        Some(w) => {
+            if p.psu_type == psu::PsuType::FactoryUsbC {
+                p.psu_type = psu::PsuType::AftermarketUsbC;
+            }
+            p.declared_w = Some(w.clamp(psu::DECLARED_MIN_W, psu::DECLARED_MAX_W));
+        }
+        None => {
+            p.psu_type = psu::PsuType::FactoryUsbC;
+            p.declared_w = None;
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("[nano3s] psu: could not save {}: {e}", psu::PSU_CONF_PATH);
     }
-    if let Err(e) = std::fs::rename(&tmp_path, PSU_CONF_PATH) {
-        eprintln!("[nano3s] failed to rename {tmp_path} to {PSU_CONF_PATH}: {e}");
-    }
+}
+
+/// Tells the worker loop to re-read psu.conf after a profile change.
+pub(crate) fn write_psu_reload_command() -> std::io::Result<()> {
+    std::fs::write(MUJINA_CONTROL_FILE, "psu_reload")
 }
 
 /// Snapshot for `GET /api/v0/boards/{name}/psu` -- a fresh on-demand
@@ -2024,7 +2039,7 @@ fn publish_chip_targets(base: u32, applied: &[i16; CHIP_COUNT], saved: &[i16; CH
 
 /// True while the PSU override (user watt cap) is set.
 pub(crate) fn psu_override_active() -> bool {
-    load_psu_override_w().is_some()
+    psu::current().override_active()
 }
 
 /// Offsets for absolute targets against a base clock, or None if a target
@@ -2461,7 +2476,7 @@ impl Default for LedOverrideState {
 }
 
 /// Non-volatile configuration path for status LED strip settings.
-/// Survives reboots, same pattern as [`PSU_CONF_PATH`] and [`TUNING_CONF_PATH`].
+/// Survives reboots, same pattern as psu.conf and [`TUNING_CONF_PATH`].
 const LED_CONF_PATH: &str = "/data/userconfig/led.conf";
 
 fn load_led_conf() -> LedOverrideState {
@@ -3256,16 +3271,91 @@ fn read_rail_mv() -> Option<i32> {
     i2c_read_byte(3, 0x48, 0xf8).map(crate::board::nano3s_vf::decode_dcdc_code)
 }
 
-/// Sends a rail write and records it for the V/F gate.
-fn vf_set_voltage(mv: i32, prev_mv: Option<i32>) -> i32 {
-    let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
-    if rc == 0 {
-        VF_GATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note_voltage(mv, prev_mv, std::time::Instant::now());
+/// Every rail write in the worker goes through this stepper (KM.14): one
+/// 26 mV grid step per RAIL_STEP_INTERVAL (2.5 s), never a jump.
+static RAIL: std::sync::Mutex<Option<crate::board::nano3s_canaan::RailStepper>> = std::sync::Mutex::new(None);
+const RAIL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// (Re)learns the rail the stepper starts from: the regulator readback,
+/// or rtos_core's bring-up value when the read fails.
+fn rail_seed() {
+    use crate::board::nano3s_canaan as canaan;
+    let mv = read_rail_mv().unwrap_or(canaan::RTOS_BRINGUP_MV);
+    let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_mut() {
+        Some(r) => r.reseed(mv),
+        None => *g = Some(canaan::RailStepper::new(mv)),
     }
-    rc
+    eprintln!("[nano3s] rail: stepper seeded at {mv} mV");
+}
+
+/// Queues a rail target and records it for the V/F gate. The rail walks
+/// there one step at a time ([rail_poll]); a held clock waits until the
+/// readback reaches the final target. Returns 0 like the IPC call it
+/// replaces.
+fn vf_set_voltage(mv: i32, prev_mv: Option<i32>) -> i32 {
+    use crate::board::nano3s_canaan as canaan;
+    // 3990 mV unless the acknowledged PSU override is on (then 4198).
+    let clamped = psu::clamp_rail_mv(&psu::current(), mv);
+    if clamped != mv {
+        eprintln!("[nano3s] rail: request {mv} mV clamped to {clamped} mV (power input profile)");
+    }
+    let from = {
+        let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
+        let r = g.get_or_insert_with(|| canaan::RailStepper::new(read_rail_mv().unwrap_or(canaan::RTOS_BRINGUP_MV)));
+        let from = r.current();
+        r.request(clamped);
+        from
+    };
+    VF_GATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .note_voltage(clamped, prev_mv.map(|p| p.min(from)).or(Some(from)), std::time::Instant::now());
+    0
+}
+
+/// Sends the next single-step rail write if one is due. Confirms or nacks
+/// the step in flight first so recorded state follows the applied rail.
+/// Each step sent restarts the V/F gate's wait so a long walk still holds
+/// the clock until the rail is up.
+fn rail_poll() {
+    let now = std::time::Instant::now();
+    {
+        let mut g = RAIL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = g.as_mut()
+            && let Some(expected) = r.inflight()
+        {
+            match read_rail_mv() {
+                Some(got) if got != r.current() => {
+                    if got != expected {
+                        eprintln!("[nano3s] rail: confirm sync {expected} -> readback {got} mV");
+                    }
+                    r.confirm(got, now);
+                }
+                _ if r.inflight_timed_out(now, RAIL_CONFIRM_TIMEOUT) => {
+                    eprintln!(
+                        "[nano3s] rail: no DC-DC readback after {}s, assuming {expected} mV applied",
+                        RAIL_CONFIRM_TIMEOUT.as_secs()
+                    );
+                    r.confirm(expected, now);
+                }
+                _ => {}
+            }
+        }
+    }
+    let step = RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|r| r.poll(now));
+    if let Some(mv) = step {
+        let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+        if rc != 0 {
+            eprintln!("[nano3s] rail: nano3s_ipc_set_voltage_raw({mv}) failed");
+            if let Some(r) = RAIL.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                r.nack(now);
+            }
+        } else {
+            eprintln!("[nano3s] rail: step -> {mv} mV");
+            VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).restart_wait(now);
+        }
+    }
 }
 
 /// Sends a clock change, or holds it while a rail raise is still climbing.
@@ -3314,6 +3404,7 @@ fn reapply_chain_tuning(
 ) {
     // Rail before clock (Canaan's V/F order): the re-enum left the chips at
     // the bring-up clock, so this is always a clock raise.
+    rail_seed();
     if let Some(mv) = voltage_mv {
         let rc = vf_set_voltage(mv, None);
         if rc != 0 {
@@ -3708,6 +3799,7 @@ fn run_worker(
 
     loop {
         // Canaan V/F order: a clock held behind a rail raise goes out here.
+        rail_poll();
         vf_poll();
         publish_chip_targets(last_applied_pll_freq[0], &chip_offset_mhz, &persisted_chip_offsets, chip_tuner.is_some());
         // Poll for an external pause/resume via MUJINA_CONTROL_FILE,
@@ -3746,6 +3838,10 @@ fn run_worker(
                 chain_stall.reset_flag(uptime_secs());
                 save_chain_stall_state(chain_stall.persisted());
                 *CHAIN_STALL_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(chain_stall.status());
+            }
+            Some("psu_reload") => {
+                psu_override_max_w = load_psu_override_w();
+                eprintln!("[nano3s] psu: profile reloaded (ceiling {:?} W)", psu_override_max_w);
             }
             Some(s) if s.starts_with("chip_targets:") => match parse_chip_targets(&s["chip_targets:".len()..]) {
                 Some(t) => match station_offsets(last_applied_pll_freq[0], &t) {

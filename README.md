@@ -10,6 +10,9 @@ This branch (nano3s-km-v5.3.0 on [karpuzmining/mujina](https://github.com/karpuz
 - Canaan's V/F order wherever minerd moves the clock and the rail: the rail goes up before the clock, the clock comes down before the rail, and a clock raise waits for the DC-DC readback to reach the new rail (10 s cap).
 - Front-panel display from Nano3s-MujinaKM.14: the IX Tech logo page and the Dune LCD theme are removed, the Mujina logo is the default page, and a custom display image can be uploaded from the dashboard.
 - ipc6.log cap from minerd (truncate in place at 1 MiB, keep the last 64 KiB).
+- Per-chip tuning station (absolute MHz per ASIC, apply live, save or revert). A manual per-chip target switches off IX's whole auto-tuner (ChipTuner) until the targets are reverted; that is intended for now.
+- From Nano3s-MujinaKM.14 (rc2): dead-chip and whole-chain stall recovery (GET /api/v0/boards/{name}/chip-health, GET /api/v0/boards/{name}/chain-stall, POST /api/v0/boards/{name}/chip-health/reset); PSU types and the acknowledged PSU override (GET/PATCH /api/v0/boards/{name}/psu-profile), which replaces IX's watt override as the gate for per-chip clocks above 432 MHz and rails above 3990 mV; Canaan's Low/Mid/High rows as tuning modes; per-pool latency; and the stepped rail walk (one 26 mV step per 2.5 s), with a held clock still waiting for the DC-DC readback to reach the final rail.
+- IX's buzzer sounds are kept.
 
 Credits: built on [IxTechCrypto/mujina](https://github.com/IxTechCrypto/mujina) by IX Tech, itself a fork of [256foundation/mujina](https://github.com/256foundation/mujina) by skot and the 256 Foundation contributors. Licensed under GPL-3.0-or-later, see LICENSE.
 

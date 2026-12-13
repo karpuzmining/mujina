@@ -77,6 +77,14 @@ impl VfGate {
         }
     }
 
+    /// Restarts the wait timer of a raise in flight (a stepped rail walk
+    /// sends its next step; the timeout counts from the latest step).
+    pub(crate) fn restart_wait(&mut self, now: Instant) {
+        if let Some((target, _)) = self.raise {
+            self.raise = Some((target, now));
+        }
+    }
+
     /// True if a raise is in flight (a rail read is worth doing).
     pub(crate) fn raise_in_flight(&self) -> bool {
         self.raise.is_some()

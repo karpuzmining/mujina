@@ -59,6 +59,7 @@ pub fn routes() -> OpenApiRouter<SharedState> {
         .routes(routes!(get_board_chip_health))
         .routes(routes!(get_board_chain_stall))
         .routes(routes!(post_board_chip_health_reset))
+        .routes(routes!(get_board_psu_profile, patch_board_psu_profile))
         .routes(routes!(patch_board_power_target))
         .routes(routes!(patch_board_temp_target))
         .routes(routes!(get_board_psu, patch_board_psu))
@@ -429,8 +430,10 @@ async fn patch_board_chip_targets(
         use crate::board::nano3s as n;
         let targets: [u32; n::CHIP_COUNT] =
             req.targets_mhz.try_into().map_err(|_| err(StatusCode::BAD_REQUEST, "need_12_targets"))?;
-        if targets.iter().any(|t| *t > n::STATION_GATE_MHZ) && !n::psu_override_active() {
-            return Err(err(StatusCode::FORBIDDEN, "ack_required"));
+        match crate::board::nano3s_psu::gate_chip_targets(&crate::board::nano3s_psu::current(), &targets) {
+            crate::board::nano3s_psu::Gate::Ok => {}
+            crate::board::nano3s_psu::Gate::AckRequired => return Err(err(StatusCode::FORBIDDEN, "ack_required")),
+            crate::board::nano3s_psu::Gate::OutOfRange => return Err(err(StatusCode::BAD_REQUEST, "out_of_range")),
         }
         let base = n::chip_targets_snapshot().map(|s| s.base_mhz).unwrap_or(0);
         if base == 0 || n::station_offsets(base, &targets).is_none() {
@@ -600,6 +603,154 @@ async fn post_board_chip_health_reset(
     #[cfg(not(feature = "nano3s"))]
     {
         Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// PSU profile body for PATCH /boards/{name}/psu-profile. Every field is
+/// optional; absent fields keep their stored value.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct PsuProfileRequest {
+    /// factory_usb_c, aftermarket_usb_c or direct_dc.
+    pub psu_type: Option<String>,
+    /// Continuous watts the supply is rated for (aftermarket / direct DC).
+    pub declared_w: Option<f64>,
+    /// Turn the acknowledged override on or off.
+    pub override_on: Option<bool>,
+    /// Watt cap while the override is on.
+    pub override_cap_w: Option<f64>,
+    /// Must be exactly "I ACCEPT" to store the acknowledgment.
+    pub ack: Option<String>,
+}
+
+#[cfg(feature = "nano3s")]
+fn psu_profile_json(p: &crate::board::nano3s_psu::PsuProfile) -> serde_json::Value {
+    use crate::board::nano3s_psu as psu;
+    let lim = p.limits(psu::FACTORY_W);
+    serde_json::json!({
+        "psu_type": p.psu_type.as_str(),
+        "declared_w": p.declared_w,
+        "effective_declared_w": p.effective_declared_w(),
+        "override_on": p.override_on,
+        "override_active": p.override_active(),
+        "acked": p.acked(),
+        "override_cap_w": p.override_cap_w,
+        "last_revert": p.last_revert.map(|(r, t)| serde_json::json!({ "reason": r.as_str(), "at_unix": t })),
+        "ack_text": psu::ACK_TEXT,
+        "limits": lim,
+        "chip_safe_max_mhz": psu::SAFE_BASE_MAX_MHZ,
+        "chip_override_max_mhz": psu::OVERRIDE_CHIP_MAX_MHZ,
+    })
+}
+
+/// PSU type, declared rating and the acknowledged override (KM.14).
+#[utoipa::path(
+    get,
+    path = "/boards/{name}/psu-profile",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    responses(
+        (status = OK, description = "Stored PSU profile and the limits it implies"),
+        (status = NOT_FOUND, description = "Board not found"),
+    ),
+)]
+async fn get_board_psu_profile(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !board_known(&state, &name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        Ok(Json(psu_profile_json(&crate::board::nano3s_psu::current())))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        Err(StatusCode::NOT_IMPLEMENTED)
+    }
+}
+
+/// Change the PSU profile. Turning the override on needs the
+/// acknowledgment ("I ACCEPT") in this request or already stored;
+/// otherwise 403 with error ack_required.
+#[utoipa::path(
+    patch,
+    path = "/boards/{name}/psu-profile",
+    tag = "boards",
+    params(("name" = String, Path, description = "Board name")),
+    request_body = PsuProfileRequest,
+    responses(
+        (status = OK, description = "Profile saved; body is the new profile"),
+        (status = BAD_REQUEST, description = "Unknown type, bad watts or wrong ack text"),
+        (status = FORBIDDEN, description = "Override requested without the acknowledgment"),
+        (status = NOT_FOUND, description = "Board not found"),
+    ),
+)]
+async fn patch_board_psu_profile(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+    Json(req): Json<PsuProfileRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let err = |c: StatusCode, e: &str| (c, Json(serde_json::json!({ "error": e })));
+    if !board_known(&state, &name) {
+        return Err(err(StatusCode::NOT_FOUND, "not_found"));
+    }
+    #[cfg(feature = "nano3s")]
+    {
+        use crate::board::nano3s_psu as psu;
+        let ty = match req.psu_type.as_deref() {
+            None => None,
+            Some(t) => Some(psu::PsuType::parse(t).ok_or_else(|| err(StatusCode::BAD_REQUEST, "bad_psu_type"))?),
+        };
+        let ok_w = |w: f64, lo: f64, hi: f64| w.is_finite() && (lo..=hi).contains(&w);
+        if let Some(w) = req.declared_w
+            && !ok_w(w, psu::DECLARED_MIN_W, psu::DECLARED_MAX_W)
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "bad_declared_w"));
+        }
+        if let Some(w) = req.override_cap_w
+            && !ok_w(w, psu::OVERRIDE_CAP_MIN_W, psu::HARD_POWER_W)
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "bad_override_cap_w"));
+        }
+        let ack_given = match req.ack.as_deref() {
+            None => false,
+            Some(a) if a == psu::ACK_TEXT => true,
+            Some(_) => return Err(err(StatusCode::BAD_REQUEST, "bad_ack_text")),
+        };
+        let cur = psu::current();
+        if req.override_on == Some(true) && !ack_given && !cur.acked() {
+            return Err(err(StatusCode::FORBIDDEN, "ack_required"));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out = psu::update(|p| {
+            if let Some(t) = ty {
+                p.psu_type = t;
+            }
+            if req.declared_w.is_some() {
+                p.declared_w = req.declared_w;
+            }
+            if req.override_cap_w.is_some() {
+                p.override_cap_w = req.override_cap_w;
+            }
+            if ack_given {
+                p.ack = Some(psu::PsuAck { version: psu::ACK_VERSION, at_unix: now });
+            }
+            if let Some(on) = req.override_on {
+                p.override_on = on;
+            }
+        })
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "io"))?;
+        let _ = crate::board::nano3s::write_psu_reload_command();
+        Ok(Json(psu_profile_json(&out)))
+    }
+    #[cfg(not(feature = "nano3s"))]
+    {
+        let _ = req;
+        Err(err(StatusCode::NOT_IMPLEMENTED, "not_implemented"))
     }
 }
 

@@ -6,7 +6,6 @@
   <title>MUJINA // FLEET MONITOR</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Jura:wght@400;600;700&family=Orbitron:wght@500;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
-  <link href="https://fonts.cdnfonts.com/css/dune-rise" rel="stylesheet">
   <style>
     :root {
       --cyan: #00f0ff;
@@ -235,10 +234,6 @@
     body.theme-minimal .pool-item-weight.backup { border-color: #ff9500; color: #b45309; background: rgba(255,149,0,.1); }
     body.theme-parasite .pool-item { background: #000; border-color: #888; border-radius: 0; }
     body.theme-parasite .pool-item-url, body.theme-parasite .pool-item-weight { color: #fff; border-color: #fff; background: #000; text-shadow: none; border-radius: 0; }
-    body.theme-dune .pool-item { background: rgba(28, 14, 7, 0.72); border-color: rgba(255, 168, 60, 0.28); }
-    body.theme-dune .pool-item-url { color: #ffd070; text-shadow: 0 0 10px rgba(255, 140, 36, 0.35); }
-    body.theme-dune .pool-item-weight { border-color: #ff8c24; color: #fff6e6; background: rgba(255, 140, 36, 0.16); }
-    body.theme-dune .pool-item-weight.backup { border-color: #a68566; color: #d8a26a; background: rgba(166, 133, 102, 0.12); }
     .poolmeta { display: flex; gap: 26px; margin-top: 12px; flex-wrap: wrap; }
     .poolmeta span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); opacity: .75; }
     .poolmeta b {
@@ -1398,11 +1393,6 @@
         border-bottom: 1px solid rgba(128, 128, 128, 0.18);
       }
       .unified-telemetry-grid .dcell.hero-cell .val { font-size: 36px !important; }
-      body.theme-dune .menubar .menubtn {
-        font-size: 9px !important;
-        letter-spacing: 0.06em !important;
-        padding: 7px 4px !important;
-      }
     }
 
     .card.chip-temp-diag {
@@ -1457,170 +1447,7 @@
     .mlog-ok { color: var(--green); font-weight: 700; margin-right: 6px; }
     .mlog-best { color: var(--lime); font-weight: 700; margin-right: 6px; }
     .mlog-info { color: var(--cyan); font-weight: 700; margin-right: 6px; }
-    /* ---- Dune (Arrakis) Theme ---- */
-    .fremen-mark { display: none !important; }
-    body.theme-dune .brandmark:not(.fremen-mark) { display: none !important; }
-    body.theme-dune .fremen-mark {
-      display: block !important;
-      width: auto;
-      background: transparent !important;
-      filter: drop-shadow(0 0 8px rgba(255, 140, 36, 0.55));
-    }
-    #duneSpiceCanvas {
-      display: none;
-      position: fixed;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 0;
-      opacity: 0.78;
-    }
-    body.theme-dune #duneSpiceCanvas { display: block; }
-    body.theme-dune .wrap { position: relative; z-index: 1; }
-    body.theme-dune {
-      --bg: #080402;
-      --panel: rgba(18, 9, 4, 0.80);
-      --panel2: rgba(28, 14, 7, 0.88);
-      --line: rgba(255, 168, 60, 0.24);
-      --ink: #f4e4cc;
-      --dim: #a68566;
-      --cyan: #34c2ff;
-      --amber: #ff8c24;
-      --mag: #ff311a;
-      --green: #ffd070;
-      --lime: #34c2ff;
-      --hud-hot: #ff311a;
-      --chamfer-stroke: rgba(255, 140, 36, 0.68);
-      --chamfer-stroke-soft: rgba(255, 168, 60, 0.34);
-      font-family: 'Jura', 'Share Tech Mono', sans-serif !important;
-      background:
-        radial-gradient(circle at 50% -10%, rgba(255, 138, 28, 0.42) 0%, rgba(196, 62, 8, 0.22) 32%, rgba(8, 4, 2, 0) 64%),
-        radial-gradient(ellipse at 50% 108%, rgba(232, 92, 16, 0.28) 0%, rgba(8, 4, 2, 0) 52%),
-        linear-gradient(180deg, #160903 0%, #090402 48%, #130702 100%) !important;
-      background-attachment: fixed !important;
-      color: #f4e4cc !important;
-    }
-    body.theme-dune::after { display: none !important; }
-    body.theme-dune h1,
-    body.theme-dune .sec,
-    body.theme-dune .card > .label,
-    body.theme-dune .chartcard > .label,
-    body.theme-dune .menubar .menubtn,
-    body.theme-dune .unified-telemetry-grid .dcell.hero-cell .val {
-      font-family: 'Dune Rise', 'Orbitron', sans-serif !important;
-      letter-spacing: 0.14em !important;
-      color: #fff6e6 !important;
-      text-shadow: 0 0 24px rgba(255, 140, 36, 0.55) !important;
-    }
-    body.theme-dune .at-console,
-    body.theme-dune .at-feed,
-    body.theme-dune .at-console * {
-      font-family: 'Share Tech Mono', 'Jura', monospace !important;
-      letter-spacing: 0.02em !important;
-    }
-    body.theme-dune h1 .chev { color: #ff8c24 !important; }
-    body.theme-dune .card,
-    body.theme-dune .chartcard,
-    body.theme-dune .bs-card {
-      border-radius: 0 !important;
-      border: 1px solid rgba(255, 168, 60, 0.34) !important;
-      clip-path: polygon(
-        16px 0, calc(100% - 8px) 0,
-        100% 8px, 100% calc(100% - 16px),
-        calc(100% - 16px) 100%, 8px 100%,
-        0 calc(100% - 8px), 0 16px
-      ) !important;
-      background:
-        linear-gradient(135deg, rgba(255, 140, 36, 0.68) 0, rgba(255, 140, 36, 0.68) 12.2px, transparent 12.6px) top left / 22px 22px no-repeat,
-        linear-gradient(-135deg, rgba(255, 208, 112, 0.65) 0, rgba(255, 208, 112, 0.65) 6.6px, transparent 7px) top right / 14px 14px no-repeat,
-        linear-gradient(-45deg, rgba(255, 140, 36, 0.68) 0, rgba(255, 140, 36, 0.68) 12.2px, transparent 12.6px) bottom right / 22px 22px no-repeat,
-        linear-gradient(45deg, rgba(255, 208, 112, 0.65) 0, rgba(255, 208, 112, 0.65) 6.6px, transparent 7px) bottom left / 14px 14px no-repeat,
-        linear-gradient(160deg, rgba(22, 11, 5, 0.86), rgba(10, 5, 2, 0.90)) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 208, 112, 0.16), 0 16px 36px rgba(0, 0, 0, 0.55) !important;
-    }
-    body.theme-dune .card::before {
-      background: #ff8c24 !important;
-      box-shadow: 0 0 10px rgba(255, 140, 36, 0.65) !important;
-    }
-    body.theme-dune .bs-card:hover,
-    body.theme-dune .bs-card.active-card {
-      border-color: #ffd070 !important;
-      box-shadow: 0 0 18px rgba(255, 140, 36, 0.25) !important;
-    }
-    body.theme-dune .sheet {
-      border-radius: 0 !important;
-      border: 1px solid rgba(255, 140, 36, 0.58) !important;
-      clip-path: polygon(
-        10px 0, calc(100% - 22px) 0,
-        100% 22px, 100% calc(100% - 10px),
-        calc(100% - 10px) 100%, 22px 100%,
-        0 calc(100% - 22px), 0 10px
-      ) !important;
-      background:
-        linear-gradient(135deg, rgba(255, 208, 112, 0.78) 0, rgba(255, 208, 112, 0.78) 8px, transparent 8.4px) top left / 16px 16px no-repeat,
-        linear-gradient(-135deg, rgba(255, 140, 36, 0.80) 0, rgba(255, 140, 36, 0.80) 16.5px, transparent 17px) top right / 28px 28px no-repeat,
-        linear-gradient(-45deg, rgba(255, 208, 112, 0.78) 0, rgba(255, 208, 112, 0.78) 8px, transparent 8.4px) bottom right / 16px 16px no-repeat,
-        linear-gradient(45deg, rgba(255, 140, 36, 0.80) 0, rgba(255, 140, 36, 0.80) 16.5px, transparent 17px) bottom left / 28px 28px no-repeat,
-        linear-gradient(160deg, rgba(22, 11, 5, 0.96), rgba(10, 5, 2, 0.98)) !important;
-      box-shadow: 0 0 0 1px rgba(255, 140, 36, 0.14), 0 0 40px rgba(255, 140, 36, 0.16) !important;
-    }
-    body.theme-dune .menusheet .sheet-hdr {
-      background: #160b05 !important;
-      border-bottom-color: rgba(255, 168, 60, 0.3) !important;
-    }
-    @media(max-width: 480px) {
-      body.theme-dune .menusheet .sheet {
-        clip-path: none !important;
-        background: linear-gradient(160deg, rgba(22, 11, 5, 0.96), rgba(10, 5, 2, 0.98)) !important;
-      }
-    }
-    body.theme-dune .menubar .menubtn,
-    body.theme-dune .btn {
-      border-radius: 0 !important;
-      border: 1px solid rgba(255, 168, 60, 0.34) !important;
-      clip-path: polygon(
-        8px 0, calc(100% - 4px) 0,
-        100% 4px, 100% calc(100% - 8px),
-        calc(100% - 8px) 100%, 4px 100%,
-        0 calc(100% - 4px), 0 8px
-      ) !important;
-      background:
-        linear-gradient(135deg, rgba(255, 140, 36, 0.68) 0, rgba(255, 140, 36, 0.68) 6.5px, transparent 7px) top left / 12px 12px no-repeat,
-        linear-gradient(-45deg, rgba(255, 140, 36, 0.68) 0, rgba(255, 140, 36, 0.68) 6.5px, transparent 7px) bottom right / 12px 12px no-repeat,
-        rgba(24, 12, 6, 0.84) !important;
-      color: #d8a26a !important;
-    }
-    body.theme-dune .menubar .menubtn { color: #a68566 !important; }
-    body.theme-dune .menubar .menubtn.on,
-    body.theme-dune .menubar .menubtn.active,
-    body.theme-dune .menubar .menubtn:hover,
-    body.theme-dune .btn.pri,
-    body.theme-dune .btn:hover {
-      background:
-        linear-gradient(135deg, #ffd070 0, #ffd070 6.5px, transparent 7px) top left / 12px 12px no-repeat,
-        linear-gradient(-45deg, #ffd070 0, #ffd070 6.5px, transparent 7px) bottom right / 12px 12px no-repeat,
-        linear-gradient(135deg, rgba(255, 140, 36, 0.28), rgba(200, 66, 8, 0.18)) !important;
-      border-color: #ffd070 !important;
-      color: #fff6e6 !important;
-      box-shadow: 0 0 12px rgba(255, 140, 36, 0.28) !important;
-    }
-    body.theme-dune .label,
-    body.theme-dune .dcell .label { color: #d8a26a !important; letter-spacing: 0.14em !important; }
-    body.theme-dune .at-console {
-      background: rgba(8, 4, 2, 0.88) !important;
-      border-color: rgba(255, 168, 60, 0.24) !important;
-    }
-    body.theme-dune .chip-cell {
-      background: rgba(28, 14, 7, 0.86) !important;
-      border-color: rgba(255, 168, 60, 0.24) !important;
-    }
-    body.theme-dune .chip-cell.t-hot {
-      border-color: rgba(255, 49, 26, 0.6) !important;
-      background: rgba(60, 12, 6, 0.72) !important;
-    }
-    body.theme-dune #boardSparkLine { stroke: #ffd070 !important; }
-    body.theme-dune #boardSparkGrad stop { stop-color: #ff8c24 !important; }
+    
       /* Pool latency: green under 100 ms, amber 100-300 ms, red over 300 ms or no reply. */
     .plat { display:inline-flex; align-items:center; gap:6px; }
     .plat::before { content:""; width:8px; height:8px; border-radius:50%; flex:none; background:currentColor; box-shadow:0 0 6px currentColor; }
@@ -1631,8 +1458,7 @@
 <script src="/auth.js"></script>
 </head>
 <body>
-<canvas id="duneSpiceCanvas" aria-hidden="true"></canvas>
-<script>(function(){var t='cyberpunk';try{t=localStorage.getItem('mujina-theme')||t;}catch(e){}if(t==='apple')t='minimal';if(['cyberpunk','minimal','parasite','dune'].indexOf(t)<0)t='cyberpunk';document.body.className='theme-'+t;})();</script>
+<script>(function(){var t='cyberpunk';try{t=localStorage.getItem('mujina-theme')||t;}catch(e){}if(t==='apple')t='minimal';if(['cyberpunk','minimal','parasite'].indexOf(t)<0)t='cyberpunk';document.body.className='theme-'+t;})();</script>
 <div class="wrap">
   <div class="top">
     <div>
@@ -1782,6 +1608,9 @@
       <label for="tunePreset">Mode</label>
       <select id="tunePreset" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;white-space:nowrap;min-width:190px">
         <option value="custom">Custom</option>
+        <option value="174,194,214,234">Canaan Low - 174-234MHz, 3200mV, 62W</option>
+        <option value="302,322,342,362">Canaan Mid - 302-362MHz, 3300mV, 95W</option>
+        <option value="396,416,436,456">Canaan High - 396-456MHz, 3450mV, 133W</option>
         <option value="210,230,250,270">LOW — 210-270MHz</option>
         <option value="338,358,378,398" selected>MED — 338-398MHz</option>
         <option value="420,440,460,480">HIGH — 420-480MHz</option>
@@ -1809,6 +1638,33 @@
     <div class="msg" id="tuneMsg"></div>
   </div>
   <div id="chipOffsetSection" style="display:none;margin-top:16px">
+    <div class="sec">Power Input Profile<span class="sec-sub">PSU type and the acknowledged override (clocks above 432 MHz, rail above 3990 mV)</span></div>
+    <div class="row" id="kmPsuRow">
+      <div id="kmPsuStatus" style="color:var(--dim)">loading...</div>
+      <label for="kmPsuType">PSU type</label>
+      <select id="kmPsuType" style="background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit">
+        <option value="factory_usb_c">Factory USB-C (140 W)</option>
+        <option value="aftermarket_usb_c">Aftermarket USB-C</option>
+        <option value="direct_dc">Direct DC</option>
+      </select>
+      <label for="kmPsuDeclared">Declared watts <small style="color:var(--dim)">aftermarket / direct DC</small></label>
+      <input id="kmPsuDeclared" type="number" min="40" max="240" step="1">
+      <label for="kmPsuCap">Override watt cap</label>
+      <input id="kmPsuCap" type="number" min="20" max="160" step="1">
+      <label for="kmPsuAck">Type I ACCEPT to acknowledge the override risk</label>
+      <input id="kmPsuAck" type="text" autocomplete="off">
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button type="button" onclick="kmPsuSave(null)">Save type</button>
+        <button type="button" onclick="kmPsuSave(true)">Override on</button>
+        <button type="button" onclick="kmPsuSave(false)">Override off</button>
+      </div>
+      <div id="kmPsuMsg" style="color:var(--dim)"></div>
+    </div>
+    <div class="sec">Chip Health<span class="sec-sub">dead-chip and whole-chain stall recovery</span></div>
+    <div class="row">
+      <div id="kmHealth" style="color:var(--dim)">loading...</div>
+      <button type="button" onclick="kmHealthReset()">Clear flags and re-arm recovery</button>
+    </div>
     <div class="sec">Per-Chip Tuning Station<span class="sec-sub">absolute MHz per ASIC, apply live, save or revert</span></div>
     <div class="card" style="max-width:560px">
       <small style="color:var(--dim);display:block;margin-bottom:10px">
@@ -2301,7 +2157,7 @@ let MOUSE_POS = { fleetChart: null, chart: null };
 let TICKS = 0;
 
 // ---- themes (class on <body>, saved per browser; first applied before first paint) ----
-const THEMES = ['cyberpunk', 'minimal', 'parasite', 'dune'];
+const THEMES = ['cyberpunk', 'minimal', 'parasite'];
 function themeNow() {
   const c = document.body.className;
   return c.indexOf('theme-minimal') >= 0 ? 'minimal' : c.indexOf('theme-parasite') >= 0 ? 'parasite' : c.indexOf('theme-dune') >= 0 ? 'dune' : 'cyberpunk';
@@ -3515,6 +3371,9 @@ async function tick() {
 
 // ---- Tuning: manual clock / voltage ----
 const TUNE_PRESETS = {
+  '174,194,214,234': { freq: [174, 194, 214, 234], volt: 3200, power_target: 62.0, temp_target: 80.0 },
+  '302,322,342,362': { freq: [302, 322, 342, 362], volt: 3300, power_target: 95.0, temp_target: 85.0 },
+  '396,416,436,456': { freq: [396, 416, 436, 456], volt: 3450, power_target: 133.0, temp_target: 90.0 },
   '210,230,250,270': { freq: [210, 230, 250, 270], volt: 3392, power_target: 62.0, temp_target: 80.0 },
   '338,358,378,398': { freq: [338, 358, 378, 398], volt: 3496, power_target: 95.0, temp_target: 85.0 },
   '420,440,460,480': { freq: [420, 440, 460, 480], volt: 3704, power_target: 130.0, temp_target: 90.0 },
@@ -3554,6 +3413,47 @@ async function applyTuning() {
     setMsg('tuneMsg', 'applied: ' + label + ' ', true);
   } catch (e) { setMsg('tuneMsg', 'tuning failed (' + e.message + ')'); }
 }
+
+function kmBoardUrl(tail) { const n = activeName(); return n ? '/api/v0/boards/' + encodeURIComponent(n) + tail : null; }
+async function kmPsuLoad() {
+  const u = kmBoardUrl('/psu-profile'); if (!u) return;
+  try {
+    const r = await fetch(u); if (!r.ok) return;
+    const p = await r.json();
+    $('kmPsuStatus').textContent = 'Type ' + p.psu_type + ', cap ' + p.limits.cap_w + ' W, trip ' + p.limits.trip_w + ' W, override ' + (p.override_active ? 'ON' : 'off') + (p.acked ? ' (acknowledged)' : '') + ', chip max ' + (p.override_active ? p.chip_override_max_mhz : p.chip_safe_max_mhz) + ' MHz' + (p.last_revert ? ', last revert: ' + p.last_revert.reason : '');
+    if (document.activeElement !== $('kmPsuType')) $('kmPsuType').value = p.psu_type;
+  } catch (e) {}
+}
+async function kmPsuSave(on) {
+  const u = kmBoardUrl('/psu-profile'); if (!u) return;
+  const body = { psu_type: $('kmPsuType').value };
+  const d = $('kmPsuDeclared').value, c = $('kmPsuCap').value, a = $('kmPsuAck').value.trim();
+  if (d !== '') body.declared_w = +d;
+  if (c !== '') body.override_cap_w = +c;
+  if (a !== '') body.ack = a;
+  if (on !== null) body.override_on = on;
+  const r = await fetch(u, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let e = ''; try { e = (await r.json()).error || ''; } catch (x) {}
+  $('kmPsuMsg').textContent = r.ok ? 'saved' : (e === 'ack_required' ? 'type I ACCEPT first' : 'failed: ' + (e || r.status));
+  kmPsuLoad();
+}
+async function kmHealthLoad() {
+  const a = kmBoardUrl('/chip-health'), b = kmBoardUrl('/chain-stall'); if (!a) return;
+  try {
+    const [h, c] = await Promise.all([fetch(a), fetch(b)]);
+    const hj = h.ok ? await h.json() : null, cj = c.ok ? await c.json() : null;
+    const parts = [];
+    if (hj) parts.push('Chips: ' + (hj.state || 'ok') + (hj.dead_chips && hj.dead_chips.length ? ', dead ' + hj.dead_chips.map(c => (c.chip !== undefined ? c.chip : JSON.stringify(c))).join(', ') : ''));
+    if (cj) parts.push('Chain: ' + (cj.state || 'ok'));
+    $('kmHealth').textContent = parts.length ? parts.join(' / ') : 'no data yet';
+  } catch (e) {}
+}
+async function kmHealthReset() {
+  const u = kmBoardUrl('/chip-health/reset'); if (!u) return;
+  await fetch(u, { method: 'POST' }); kmHealthLoad();
+}
+setInterval(() => { kmPsuLoad(); kmHealthLoad(); }, 10000);
+setTimeout(() => { kmPsuLoad(); kmHealthLoad(); }, 1500);
 
 let STATION = null;
 function stationUrl(name, tail) { return '/api/v0/boards/' + encodeURIComponent(name) + '/chip-targets' + (tail || ''); }
