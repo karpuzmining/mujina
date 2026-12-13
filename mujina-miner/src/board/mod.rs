@@ -4,8 +4,12 @@ pub(crate) mod emberone00;
 #[cfg(feature = "nano3s")]
 pub(crate) mod nano3s;
 pub(crate) mod nano3s_auto_tune;
+#[cfg(feature = "nano3s")]
+pub(crate) mod nano3s_display_image;
 pub(crate) mod nano3s_tuner_core;
 pub(crate) mod nano3s_chip_tuner;
+pub(crate) mod nano3s_log_rotate;
+pub(crate) mod nano3s_vf;
 #[cfg(test)]
 pub(crate) mod nano3s_chain_sim;
 pub mod pattern;

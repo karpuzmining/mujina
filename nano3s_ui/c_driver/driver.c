@@ -3,9 +3,6 @@
 #include "btc_mask.h"
 #include "ui_assets.h"
 #include "ui_fonts.h"
-#include "dune_font.h"
-#include "fremen_icon.h"
-#include "ixlogo_anim.h"
 #include "tinf.h"
 
 #include <ctype.h>
@@ -68,16 +65,6 @@
 #define COL_PARA_DARK    RGB565(64, 64, 64)
 #define COL_PARA_RED     RGB565(255, 51, 51)
 
-/* Dune (Arrakis) RGB565 Palette */
-#define COL_DUNE_BG      RGB565(10, 4, 2)
-#define COL_DUNE_CARD    RGB565(30, 14, 6)
-#define COL_DUNE_TRACK   RGB565(58, 26, 12)
-#define COL_DUNE_SPICE   RGB565(255, 108, 24)
-#define COL_DUNE_SOLAR   RGB565(255, 208, 112)
-#define COL_DUNE_IBAD    RGB565(52, 194, 255)
-#define COL_DUNE_HOT     RGB565(255, 49, 26)
-#define COL_DUNE_DIM     RGB565(166, 133, 102)
-
 /* Legacy LVGL colors for scr_waiting and scr_wifi_setup */
 #define C_BG     lv_color_make(0x0e, 0x0f, 0x12)
 #define C_TEXT_1 lv_color_make(0xe7, 0xe8, 0xec)
@@ -90,8 +77,7 @@
 typedef enum {
     THEME_CYBERPUNK = 0,
     THEME_MINIMAL = 1,
-    THEME_PARASITE = 2,
-    THEME_DUNE = 3
+    THEME_PARASITE = 2
 } ui_theme_t;
 
 /* ── Display flush ────────────────────────────────────────────────────── */
@@ -238,7 +224,6 @@ static ui_theme_t parse_theme_str(const char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
     if (strncmp(s, "minimal", 7) == 0 || strncmp(s, "apple", 5) == 0) return THEME_MINIMAL;
     if (strncmp(s, "parasite", 8) == 0) return THEME_PARASITE;
-    if (strncmp(s, "dune", 4) == 0) return THEME_DUNE;
     return THEME_CYBERPUNK;
 }
 
@@ -706,55 +691,6 @@ static uint16_t parasite_temp_color(double t) {
     return COL_WHITE;
 }
 
-static uint16_t dune_temp_color(double t) {
-    if (t < 65.0) return COL_DUNE_IBAD;
-    if (t < 78.0) return COL_DUNE_SOLAR;
-    if (t < 85.0) return COL_DUNE_SPICE;
-    return COL_DUNE_HOT;
-}
-
-static uint16_t bg_dune_cache[HOR_RES * VER_RES];
-static int bg_dune_ready = 0;
-
-static void draw_dune_bg(void) {
-    if (!bg_dune_ready) {
-        for (int y = 0; y < VER_RES; y++) {
-            float dy_top = (float)(y + 18) / 145.0f;
-            float dy_bot = (float)(VER_RES - y + 20) / 110.0f;
-            for (int x = 0; x < HOR_RES; x++) {
-                float dx = ((float)x - 119.5f) / 135.0f;
-                float d_top = sqrtf(dx * dx + dy_top * dy_top);
-                float d_bot = sqrtf(dx * dx + dy_bot * dy_bot);
-                float g_top = (d_top < 1.0f) ? (1.0f - d_top) * (1.0f - d_top) : 0.0f;
-                float g_bot = (d_bot < 1.0f) ? (1.0f - d_bot) * (1.0f - d_bot) : 0.0f;
-                int r = (int)(12.0f + g_top * 115.0f + g_bot * 68.0f);
-                int g = (int)(5.0f  + g_top * 44.0f  + g_bot * 24.0f);
-                int b = (int)(2.0f  + g_top * 10.0f  + g_bot * 6.0f);
-                if (r > 255) r = 255;
-                if (g > 255) g = 255;
-                if (b > 255) b = 255;
-                bg_dune_cache[y * HOR_RES + x] = RGB565(r, g, b);
-            }
-        }
-        bg_dune_ready = 1;
-    }
-    memcpy(ui_fb, bg_dune_cache, sizeof(ui_fb));
-}
-
-static void draw_fremen_icon(const uint16_t *icon, int w, int h, int cx, int y0) {
-    int x0 = cx - w / 2;
-    for (int y = 0; y < h; y++) {
-        int dy = y0 + y;
-        if (dy < 0 || dy >= VER_RES) continue;
-        for (int x = 0; x < w; x++) {
-            int dx = x0 + x;
-            if (dx < 0 || dx >= HOR_RES) continue;
-            uint16_t px = icon[y * w + x];
-            if (px != 0x0000) ui_fb[dy * HOR_RES + dx] = px;
-        }
-    }
-}
-
 static void uppercase_str(char *dst, size_t dst_sz, const char *src) {
     size_t i = 0;
     while (src[i] && i + 1 < dst_sz) {
@@ -777,17 +713,6 @@ static void refresh_splash_themed(ui_theme_t theme, uint32_t ms) {
         float orb = fmodf(-t * 28.0f, 360.0f) * 0.0174532925f;
         ui_fill_circle(119.5f + 95.0f * cosf(orb), 119.5f + 95.0f * sinf(orb), 2.8f, COL_WHITE, 210);
         ui_fill_circle(119.5f - 95.0f * cosf(orb), 119.5f - 95.0f * sinf(orb), 2.8f, COL_MIN_SKY_BRT, 190);
-    } else if (theme == THEME_DUNE) {
-        draw_dune_bg();
-        float rot1 = fmodf(t * 32.0f, 360.0f);
-        float rot2 = fmodf(-t * 22.0f, 360.0f);
-        ui_draw_smooth_arc(107.0f, rot1, 135.0f, 5.5f, COL_DUNE_SPICE, COL_DUNE_SOLAR, 255);
-        ui_draw_smooth_arc(107.0f, rot1 + 180.0f, 120.0f, 5.5f, COL_DUNE_HOT, COL_DUNE_SPICE, 255);
-        float orb = rot2 * 0.0174532925f;
-        ui_fill_circle(119.5f + 92.0f * cosf(orb), 119.5f + 92.0f * sinf(orb), 3.0f, COL_DUNE_IBAD, 255);
-        ui_fill_circle(119.5f - 92.0f * cosf(orb), 119.5f - 92.0f * sinf(orb), 2.4f, COL_DUNE_SOLAR, 220);
-        draw_fremen_icon(fremen_icon_104, FREMEN_ICON_104_W, FREMEN_ICON_104_H, 120, 46);
-        draw_text_centered(&font_dune_18, 120, 158, "MUJINA", COL_DUNE_SOLAR);
     } else if (theme == THEME_PARASITE) {
         memcpy(ui_fb, bg_splash_parasite, sizeof(ui_fb));
         float rot_ticks = fmodf(t * 20.0f, 360.0f);
@@ -873,36 +798,6 @@ static void refresh_live_themed(ui_theme_t theme) {
         draw_text_centered(&font_segoe_8, 120, 173, foot1, COL_MIN_SUB);
         snprintf(foot2, sizeof(foot2), "%u/12 ASICs OK", asics);
         draw_text_centered(&font_segoe_8, 120, 186, foot2, COL_MIN_SUB);
-    } else if (theme == THEME_DUNE) {
-        draw_dune_bg();
-        int n_segs = 24;
-        float start_a = 150.0f, seg_a = (240.0f - 23.0f * 2.2f) / 24.0f;
-        int filled = (int)round(hr_frac * n_segs);
-        for (int i = 0; i < n_segs; i++) {
-            float a1 = start_a + (float)i * (seg_a + 2.2f);
-            uint16_t sc = (i < filled) ? ((i >= 20) ? COL_DUNE_HOT : (i >= 12 ? COL_DUNE_SOLAR : COL_DUNE_SPICE)) : COL_DUNE_TRACK;
-            ui_draw_wedge_arc(107.0f, a1, seg_a, 6.5f, sc, 255);
-        }
-        uint16_t t_col = dune_temp_color(temp_max > 0.0 ? temp_max : temp_show);
-        ui_draw_wedge_arc(95.0f, 115.0f, 90.0f, 4.5f, COL_DUNE_TRACK, 255);
-        ui_draw_wedge_arc(95.0f, 115.0f, 90.0f * (float)t_frac, 4.5f, t_col, 255);
-        ui_draw_wedge_arc(95.0f, 335.0f, 90.0f, 4.5f, COL_DUNE_TRACK, 255);
-        ui_draw_wedge_arc(95.0f, 425.0f - 90.0f * (float)p_frac, 90.0f * (float)p_frac, 4.5f, (p_frac > 0.90) ? COL_DUNE_HOT : COL_DUNE_IBAD, 255);
-
-        draw_fremen_icon(fremen_icon_44, FREMEN_ICON_44_W, FREMEN_ICON_44_H, 120, 22);
-
-        const ui_font_t *hf = fit_font_or_fallback(&font_dune_32, &font_dune_26, 176, hr_buf);
-        draw_text_centered(hf, 120, (hf == &font_dune_32) ? 74 : 78, hr_buf, COL_WHITE);
-        const char *hr_unit = (!ipc_ok) ? "OFFLINE" : (paused ? "PAUSED" : ((ghs >= 1000.0) ? "TH/S" : "GH/S"));
-        draw_text_centered(&font_dune_12, 120, 114, hr_unit, (!ipc_ok) ? COL_DUNE_HOT : (paused ? COL_DUNE_SPICE : COL_DUNE_IBAD));
-        draw_text_centered(&font_dune_12, 84, 144, temp_buf, t_col);
-        draw_text_centered(&font_dune_12, 156, 144, pwr_buf, COL_DUNE_SOLAR);
-
-        if (eff > 0.0) snprintf(foot1, sizeof(foot1), "%s SHARES \xe2\x80\xa2 %.1f J/TH", shares_str ? shares_str : "0", eff);
-        else snprintf(foot1, sizeof(foot1), "%s SHARES", shares_str ? shares_str : "0");
-        draw_text_centered(&font_space_8, 120, 174, foot1, COL_DUNE_SOLAR);
-        snprintf(foot2, sizeof(foot2), "%u/12 ASICS OK", asics);
-        draw_text_centered(&font_space_8, 120, 186, foot2, COL_DUNE_DIM);
     } else if (theme == THEME_PARASITE) {
         memcpy(ui_fb, bg_live_parasite, sizeof(ui_fb));
         int alert = (!paused && (temp_avg >= 85.0 || temp_max >= 90.0));
@@ -1061,38 +956,6 @@ static void refresh_tuner_themed(ui_theme_t theme) {
         if (have_avg) snprintf(avg_buf, sizeof(avg_buf), "AVG_CHIP: %.1fC", avg_t);
         else snprintf(avg_buf, sizeof(avg_buf), "AVG_CHIP: --");
         draw_text_centered(&font_courier_8, 120, 184, avg_buf, COL_PARA_DIM);
-    } else if (theme == THEME_DUNE) {
-        draw_dune_bg();
-        for (int i = 0; i < 12; i++) {
-            double t = (i < n_chips) ? chips[i] : 60.0;
-            double tn = (t - 55.0) / 35.0; if (tn < 0.0) tn = 0.0; if (tn > 1.0) tn = 1.0;
-            float thick = 5.0f + 7.0f * (float)tn;
-            float a1 = -90.0f + (float)i * 30.0f + 4.0f;
-            uint16_t col = (i < n_chips) ? dune_temp_color(t) : COL_DUNE_TRACK;
-            ui_draw_wedge_arc(111.0f - thick * 0.5f, a1, 22.0f, thick, col, 255);
-        }
-        const ui_font_t *mf = fit_font_or_fallback(&font_dune_18, &font_dune_15, 152, mode_disp);
-        draw_text_centered(mf, 120, (mf == &font_dune_18) ? 76 : 79, mode_disp, COL_DUNE_SOLAR);
-
-        uint16_t cc = cont ? COL_DUNE_IBAD : COL_DUNE_DIM;
-        ui_draw_chamfer_pill(55, 115, 130, 17, COL_DUNE_CARD, COL_DUNE_SPICE);
-        ui_fill_circle(64.0f, 123.5f, 2.6f, cc, 255);
-        snprintf(cont_buf, sizeof(cont_buf), "CONTINUOUS : %s", cont ? "ON" : "OFF");
-        draw_text_xy(&font_space_8, 71, 118, cont_buf, cc);
-
-        snprintf(min_lbl, sizeof(min_lbl), "COOL \xe2\x80\xa2 %s", (min_chip && *min_chip) ? min_chip : "--");
-        snprintf(max_lbl, sizeof(max_lbl), "HOT \xe2\x80\xa2 %s", (max_chip && *max_chip) ? max_chip : "--");
-        if (have_min) snprintf(min_val, sizeof(min_val), "%.1f\xc2\xb0""C", min_t); else snprintf(min_val, sizeof(min_val), "--");
-        if (have_max) snprintf(max_val, sizeof(max_val), "%.1f\xc2\xb0""C", max_t); else snprintf(max_val, sizeof(max_val), "--");
-
-        draw_text_centered(&font_space_8, 84, 143, min_lbl, COL_DUNE_DIM);
-        draw_text_centered(&font_orbitron_12, 84, 155, min_val, COL_DUNE_IBAD);
-        draw_text_centered(&font_space_8, 156, 143, max_lbl, COL_DUNE_DIM);
-        draw_text_centered(&font_orbitron_12, 156, 155, max_val, have_max ? dune_temp_color(max_t) : COL_DUNE_HOT);
-
-        if (have_avg) snprintf(avg_buf, sizeof(avg_buf), "AVG CHIP: %.1f\xc2\xb0""C", avg_t);
-        else snprintf(avg_buf, sizeof(avg_buf), "AVG CHIP: --");
-        draw_text_centered(&font_space_8, 120, 185, avg_buf, COL_DUNE_SOLAR);
     } else {
         /* THEME_CYBERPUNK */
         memcpy(ui_fb, bg_tuner_cyber, sizeof(ui_fb));
@@ -1188,30 +1051,6 @@ static void refresh_ip_themed(ui_theme_t theme) {
         draw_text_centered(&font_courier_13, 156, 155, "PORT 80", COL_WHITE);
         if (online) snprintf(url_buf, sizeof(url_buf), "> http://%s", ip); else snprintf(url_buf, sizeof(url_buf), "> STA_RETRY...");
         draw_text_centered(&font_courier_8, 120, 184, url_buf, COL_WHITE);
-    } else if (theme == THEME_DUNE) {
-        draw_dune_bg();
-        float span = 96.0f, gap = 3.0f, seg = (span - 5.0f * gap) / 6.0f;
-        for (int i = 0; i < 6; i++) {
-            float a1 = 132.0f + (float)i * (seg + gap);
-            uint16_t sc = (i < sig_segs) ? COL_DUNE_IBAD : (online ? COL_DUNE_TRACK : COL_DUNE_HOT);
-            ui_draw_wedge_arc(109.0f, a1, seg, 6.0f, sc, 255);
-            float a2 = 312.0f + (float)i * (seg + gap);
-            uint16_t lc = online ? ((i == 5) ? COL_DUNE_HOT : COL_DUNE_SPICE) : COL_DUNE_TRACK;
-            ui_draw_wedge_arc(109.0f, a2, seg, 6.0f, lc, 255);
-        }
-
-        uint16_t st_col = online ? COL_DUNE_IBAD : COL_DUNE_HOT;
-        ui_draw_chamfer_pill(59, 57, 122, 16, COL_DUNE_CARD, COL_DUNE_SPICE);
-        ui_fill_circle(68.0f, 65.0f, 2.6f, st_col, 255);
-        draw_text_xy(&font_space_8, 75, 60, online ? "WLAN0 // ONLINE" : "NO WIFI LINK", st_col);
-
-        const char *ip_txt = online ? ip : "DISCONNECTED";
-        const ui_font_t *ipf = fit_font_or_fallback(&font_dune_18, &font_dune_15, 174, ip_txt);
-        draw_text_centered(ipf, 120, (ipf == &font_dune_18) ? 95 : 98, ip_txt, online ? COL_WHITE : COL_DUNE_HOT);
-
-        draw_text_centered(&font_orbitron_12, 84, 155, rssi_buf, online ? COL_DUNE_IBAD : COL_DUNE_DIM);
-        draw_text_centered(&font_orbitron_12, 156, 155, "HTTP :80", COL_DUNE_SOLAR);
-        draw_text_centered(&font_space_8, 120, 184, online ? url_buf : "STA MODE RETRY", COL_DUNE_DIM);
     } else {
         /* THEME_CYBERPUNK */
         memcpy(ui_fb, bg_ip_cyber, sizeof(ui_fb));
@@ -1600,46 +1439,6 @@ static void refresh_pizza(void) {
     blit_ui_fb((const uint16_t *)pizza_buf);
 }
 
-/* ── IxTech Animated Logo (240x240 Circular, 15 FPS, 10.0s Loop) ──────── */
-static uint8_t *ixlogo_frames = NULL;
-static int ixlogo_inited = 0;
-
-static void init_ixlogo(void) {
-    if (!ixlogo_inited) {
-        tinf_init();
-        ixlogo_frames = (uint8_t *)malloc(IXLOGO_TOTAL_BYTES);
-        if (ixlogo_frames) {
-            unsigned int out_sz = IXLOGO_TOTAL_BYTES;
-            int res = tinf_uncompress(ixlogo_frames, &out_sz, ixlogo_deflate, sizeof(ixlogo_deflate));
-            if (res != TINF_OK || out_sz != IXLOGO_TOTAL_BYTES) {
-                free(ixlogo_frames);
-                ixlogo_frames = NULL;
-            }
-        }
-        ixlogo_inited = 1;
-    }
-}
-
-static void refresh_ixlogo(uint32_t ms) {
-    if (!ixlogo_inited) {
-        init_ixlogo();
-    }
-
-    if (!ixlogo_frames) {
-        memset(ui_fb, 0, sizeof(ui_fb));
-        blit_ui_fb(ui_fb);
-        return;
-    }
-
-    uint32_t frame_idx = (ms / IXLOGO_FRAME_MS) % IXLOGO_NUM_FRAMES;
-    const uint8_t *src = &ixlogo_frames[frame_idx * IXLOGO_FRAME_BYTES];
-
-    for (int i = 0; i < HOR_RES * VER_RES; i++) {
-        ui_fb[i] = ixlogo_palette[src[i]];
-    }
-
-    blit_ui_fb(ui_fb);
-}
 
 /* ── Procedural Plasma Disk Animation with Black Bitcoin B ──────────────── */
 #define PLASMA_NUM_STREAMERS 14
@@ -1979,6 +1778,297 @@ static void refresh_plasma(int init) {
 }
 
 
+
+/* ── Custom image page (MJIMG001) with optional hashrate overlay ───────── */
+
+#include <sys/stat.h>
+
+#define CUSTOM_IMAGE_FILE "/data/userconfig/display/custom.mjimg"
+#define CUSTOM_OVERLAY_FILE "/data/userconfig/display_overlay.conf"
+#define MJIMG_HEADER_LEN 22
+#define MJIMG_MAX_CONTAINER (120 * 1024)
+
+static uint16_t custom_img[HOR_RES * VER_RES];   /* decoded image */
+static uint16_t custom_frame[HOR_RES * VER_RES]; /* image + overlay, blitted */
+static int custom_loaded = 0;
+static time_t custom_mtime = 0;
+static off_t custom_size = 0;
+static time_t overlay_mtime = 0;
+
+typedef struct {
+    int mode;      /* 0 off, 1 text, 2 ring, 3 strip */
+    int position;  /* 0 top, 1 center, 2 bottom */
+    int color;     /* 0 white, 1 black, 2 auto */
+    int scrim;     /* 0, 40, 70 percent */
+    int show_power;
+    int show_temp;
+} custom_overlay_t;
+
+static custom_overlay_t custom_overlay = {0, 2, 2, 40, 0, 0};
+
+static uint32_t mjimg_le32(const uint8_t *b) {
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+static uint16_t mjimg_le16(const uint8_t *b) {
+    return (uint16_t)(b[0] | (b[1] << 8));
+}
+
+
+/* CRC-32/ISO-HDLC (IEEE), same as zlib crc32. */
+static uint32_t mjimg_crc32(const void *data, size_t len) {
+    static uint32_t table[256];
+    static int have_table = 0;
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t c = 0xffffffffu;
+    size_t i;
+    if (!have_table) {
+        uint32_t n, k, e;
+        for (n = 0; n < 256; n++) {
+            e = n;
+            for (k = 0; k < 8; k++) e = (e & 1) ? (0xedb88320u ^ (e >> 1)) : (e >> 1);
+            table[n] = e;
+        }
+        have_table = 1;
+    }
+    for (i = 0; i < len; i++) c = table[(c ^ p[i]) & 0xff] ^ (c >> 8);
+    return c ^ 0xffffffffu;
+}
+
+/* Loads and validates the container into custom_img. Returns 1 on success. */
+static int custom_load_image(void) {
+    FILE *f = fopen(CUSTOM_IMAGE_FILE, "rb");
+    uint8_t *buf;
+    long n;
+    if (!f) return 0;
+    buf = malloc(MJIMG_MAX_CONTAINER + 1);
+    if (!buf) { fclose(f); return 0; }
+    n = (long)fread(buf, 1, MJIMG_MAX_CONTAINER + 1, f);
+    fclose(f);
+    if (n < MJIMG_HEADER_LEN || n > MJIMG_MAX_CONTAINER) { free(buf); return 0; }
+    if (memcmp(buf, "MJIMG001", 8) != 0) { free(buf); return 0; }
+    if (mjimg_le16(buf + 8) != HOR_RES || mjimg_le16(buf + 10) != VER_RES) { free(buf); return 0; }
+    {
+        uint16_t format = mjimg_le16(buf + 12);
+        uint32_t plen = mjimg_le32(buf + 14);
+        uint32_t crc = mjimg_le32(buf + 18);
+        const uint8_t *payload = buf + MJIMG_HEADER_LEN;
+        if ((long)plen != n - MJIMG_HEADER_LEN) { free(buf); return 0; }
+        if (format == 1) {
+            if (plen != FB_BYTES) { free(buf); return 0; }
+            memcpy(custom_img, payload, FB_BYTES);
+        } else if (format == 2) {
+            unsigned int dlen = FB_BYTES;
+            /* tinflate here only has raw-deflate tinf_uncompress: skip the
+             * 2-byte zlib header (no preset dictionary) and the trailing
+             * Adler-32. */
+            if (plen < 6 || (payload[0] & 0x0f) != 8 || (payload[1] & 0x20) ||
+                tinf_uncompress(custom_img, &dlen, payload + 2, plen - 6) != 0 || dlen != FB_BYTES) {
+                free(buf);
+                return 0;
+            }
+        } else {
+            free(buf);
+            return 0;
+        }
+        if (mjimg_crc32(custom_img, FB_BYTES) != crc) { free(buf); return 0; }
+    }
+    free(buf);
+    return 1;
+}
+
+static void custom_load_overlay(void) {
+    FILE *f = fopen(CUSTOM_OVERLAY_FILE, "r");
+    char line[96];
+    custom_overlay_t o = {0, 2, 2, 40, 0, 0};
+    if (!f) { custom_overlay = o; return; }
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        char *v;
+        if (!eq) continue;
+        *eq = '\0';
+        v = eq + 1;
+        v[strcspn(v, "\r\n")] = '\0';
+        if (strcmp(line, "mode") == 0) {
+            o.mode = strcmp(v, "text") == 0 ? 1 : strcmp(v, "ring") == 0 ? 2 : strcmp(v, "strip") == 0 ? 3 : 0;
+        } else if (strcmp(line, "position") == 0) {
+            o.position = strcmp(v, "top") == 0 ? 0 : strcmp(v, "center") == 0 ? 1 : 2;
+        } else if (strcmp(line, "color") == 0) {
+            o.color = strcmp(v, "white") == 0 ? 0 : strcmp(v, "black") == 0 ? 1 : 2;
+        } else if (strcmp(line, "scrim") == 0) {
+            int s = atoi(v);
+            o.scrim = (s == 0 || s == 70) ? s : 40;
+        } else if (strcmp(line, "show_power") == 0) {
+            o.show_power = strcmp(v, "on") == 0;
+        } else if (strcmp(line, "show_temp") == 0) {
+            o.show_temp = strcmp(v, "on") == 0;
+        }
+    }
+    fclose(f);
+    custom_overlay = o;
+}
+
+static uint16_t rgb565(int r, int g, int b) {
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+static void custom_darken(int x, int y, int pct) {
+    int idx;
+    uint16_t p;
+    int r, g, b;
+    if (x < 0 || y < 0 || x >= HOR_RES || y >= VER_RES) return;
+    idx = y * HOR_RES + x;
+    p = custom_frame[idx];
+    r = ((p >> 11) & 0x1f) * (100 - pct) / 100;
+    g = ((p >> 5) & 0x3f) * (100 - pct) / 100;
+    b = (p & 0x1f) * (100 - pct) / 100;
+    custom_frame[idx] = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* Half chord width of the round panel at row y, minus a margin. */
+static int custom_chord_half(int y, int margin) {
+    double dy = (double)y - 119.5;
+    double r = 114.0 - margin;
+    double v = r * r - dy * dy;
+    if (v <= 0) return 0;
+    return (int)sqrt(v);
+}
+
+/* Draws text centered at cx with a 1 px outline for legibility. */
+static void custom_draw_outlined(const ui_font_t *font, int cx, int y, const char *txt, uint16_t col, uint16_t outline) {
+    int dx, dy;
+    for (dy = -1; dy <= 1; dy++)
+        for (dx = -1; dx <= 1; dx++)
+            if (dx || dy) draw_text_centered(font, cx + dx, y + dy, txt, outline);
+    draw_text_centered(font, cx, y, txt, col);
+}
+
+static int custom_auto_is_light(int y0, int y1) {
+    long sum = 0, cnt = 0;
+    int x, y;
+    for (y = y0; y < y1 && y < VER_RES; y++) {
+        for (x = 30; x < 210; x++) {
+            uint16_t p = custom_frame[y * HOR_RES + x];
+            int r = ((p >> 11) & 0x1f) << 3, g = ((p >> 5) & 0x3f) << 2, b = (p & 0x1f) << 3;
+            sum += (r * 299 + g * 587 + b * 114) / 1000;
+            cnt++;
+        }
+    }
+    return cnt > 0 && sum / cnt > 140;
+}
+
+static void custom_draw_ring(double frac, uint16_t col) {
+    const double r_out = 114.0, r_in = 108.0;
+    const double start = -M_PI / 2.0; /* 12 o'clock */
+    int x, y;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    for (y = 0; y < VER_RES; y++) {
+        for (x = 0; x < HOR_RES; x++) {
+            double dx = x - 119.5, dy = y - 119.5;
+            double rr = sqrt(dx * dx + dy * dy);
+            double a, rel;
+            if (rr < r_in || rr > r_out) continue;
+            a = atan2(dy, dx);
+            rel = a - start;
+            while (rel < 0) rel += 2 * M_PI;
+            while (rel >= 2 * M_PI) rel -= 2 * M_PI;
+            if (rel <= frac * 2 * M_PI) custom_frame[y * HOR_RES + x] = col;
+        }
+    }
+}
+
+static void refresh_custom(int force) {
+    struct stat st;
+    int changed = force;
+    double ghs = 0, watts = 0, temp = 0;
+    if (stat(CUSTOM_IMAGE_FILE, &st) == 0) {
+        if (!custom_loaded || st.st_mtime != custom_mtime || st.st_size != custom_size) {
+            custom_loaded = custom_load_image();
+            custom_mtime = st.st_mtime;
+            custom_size = st.st_size;
+            changed = 1;
+        }
+    } else if (custom_loaded || custom_mtime != 0) {
+        custom_loaded = 0;
+        custom_mtime = 0;
+        changed = 1;
+    }
+    if (stat(CUSTOM_OVERLAY_FILE, &st) == 0) {
+        if (st.st_mtime != overlay_mtime) {
+            custom_load_overlay();
+            overlay_mtime = st.st_mtime;
+            changed = 1;
+        }
+    }
+    (void)changed;
+
+    if (!custom_loaded) {
+        /* No image or a bad file: show the default logo, never crash. */
+        refresh_splash_themed(read_ui_theme(), now_ms());
+        return;
+    }
+    memcpy(custom_frame, custom_img, sizeof(custom_frame));
+
+    if (custom_overlay.mode != 0 && read_kv_file(NANO3S_LIVE_FILE)) {
+        char buf[64];
+        uint16_t col, outline;
+        kv_f64("hashrate_ghs", &ghs);
+        kv_f64("power_w", &watts);
+        kv_f64("temp_max", &temp);
+        if (custom_overlay.mode == 2) {
+            /* Ring: hashrate against a 6.5 TH/s reference is not known here;
+             * use the tuner's target if the live file carries one. */
+            double target = 0;
+            double frac;
+            kv_f64("hashrate_target_ghs", &target);
+            if (target <= 0) target = 6500.0;
+            frac = ghs / target;
+            custom_draw_ring(frac, rgb565(0xF7, 0x93, 0x1A));
+            snprintf(buf, sizeof(buf), "%.2f TH/s", ghs / 1000.0);
+            custom_draw_outlined(&font_bahn_22, 120, 108, buf, rgb565(255, 255, 255), rgb565(0, 0, 0));
+        } else {
+            int y;
+            const ui_font_t *font = custom_overlay.mode == 3 ? &font_bahn_13 : &font_bahn_22;
+            if (custom_overlay.mode == 3) {
+                char tmp[64];
+                snprintf(buf, sizeof(buf), "%.1f TH/s", ghs / 1000.0);
+                if (custom_overlay.show_power) {
+                    snprintf(tmp, sizeof(tmp), "  %.0f W", watts);
+                    strncat(buf, tmp, sizeof(buf) - strlen(buf) - 1);
+                }
+                if (custom_overlay.show_temp) {
+                    snprintf(tmp, sizeof(tmp), "  %.0f C", temp);
+                    strncat(buf, tmp, sizeof(buf) - strlen(buf) - 1);
+                }
+                y = 196;
+            } else {
+                snprintf(buf, sizeof(buf), "%.2f TH/s", ghs / 1000.0);
+                y = custom_overlay.position == 0 ? 28 : custom_overlay.position == 1 ? 108 : 184;
+            }
+            if (custom_overlay.scrim > 0) {
+                int yy, xx;
+                int half = custom_chord_half(y + 12, 4);
+                for (yy = y - 4; yy < y + 30; yy++)
+                    for (xx = 120 - half; xx <= 120 + half; xx++)
+                        custom_darken(xx, yy, custom_overlay.scrim);
+            }
+            if (custom_overlay.color == 1) { col = rgb565(0, 0, 0); outline = rgb565(255, 255, 255); }
+            else if (custom_overlay.color == 0) { col = rgb565(255, 255, 255); outline = rgb565(0, 0, 0); }
+            else if (custom_auto_is_light(y - 4, y + 30)) { col = rgb565(0, 0, 0); outline = rgb565(255, 255, 255); }
+            else { col = rgb565(255, 255, 255); outline = rgb565(0, 0, 0); }
+            custom_draw_outlined(font, 120, y, buf, col, outline);
+            if (custom_overlay.mode == 1 && (custom_overlay.show_power || custom_overlay.show_temp)) {
+                char sub[48] = "";
+                char tmp[24];
+                if (custom_overlay.show_power) { snprintf(tmp, sizeof(tmp), "%.0f W", watts); strcat(sub, tmp); }
+                if (custom_overlay.show_temp) { snprintf(tmp, sizeof(tmp), "%s%.0f C", sub[0] ? "  " : "", temp); strcat(sub, tmp); }
+                custom_draw_outlined(&font_bahn_13, 120, y + 28, sub, col, outline);
+            }
+        }
+    }
+    blit_ui_fb(custom_frame);
+}
+
 /* ── Page-file polling & Theme Sync Event Loop ────────────────────────── */
 
 typedef enum {
@@ -1988,10 +2078,10 @@ typedef enum {
     PG_IP,
     PG_PARASITE,
     PG_PIZZA,
-    PG_IXLOGO,
     PG_PLASMA,
     PG_DOOM,
-    PG_WIFI_SETUP
+    PG_WIFI_SETUP,
+    PG_CUSTOM
 } page_t;
 
 static page_t parse_page(const char *s) {
@@ -2001,10 +2091,13 @@ static page_t parse_page(const char *s) {
     if (strcmp(s, "ip") == 0) return PG_IP;
     if (strcmp(s, "parasite-logo") == 0) return PG_PARASITE;
     if (strcmp(s, "pizza") == 0) return PG_PIZZA;
-    if (strcmp(s, "ixlogo") == 0) return PG_IXLOGO;
+    /* Retired pages: the .12 Karpuz animation and the IX Tech logo. */
+    if (strcmp(s, "karpuz") == 0) return PG_SPLASH;
+    if (strcmp(s, "ixlogo") == 0) return PG_SPLASH;
     if (strcmp(s, "plasma") == 0) return PG_PLASMA;
     if (strcmp(s, "wifi-setup") == 0) return PG_WIFI_SETUP;
     if (strcmp(s, "doom") == 0) return PG_DOOM;
+    if (strcmp(s, "custom") == 0) return PG_CUSTOM;
     /* Diagnostics (nano3s-diag) removed; unrecognized names default to Splash */
     return PG_SPLASH;
 }
@@ -2058,15 +2151,6 @@ static void run_event_loop(void) {
             continue;
         }
 
-        if (pg == PG_IXLOGO) {
-            refresh_ixlogo(now);
-            strcpy(last_page, page);
-            last_theme = theme;
-            was_lvgl = 0;
-            usleep(IXLOGO_FRAME_MS * 1000); /* 15 FPS: 66ms */
-            continue;
-        }
-
         if (pg == PG_PLASMA) {
             refresh_plasma(page_changed);
             strcpy(last_page, page);
@@ -2091,6 +2175,22 @@ static void run_event_loop(void) {
             last_theme = theme;
             was_lvgl = 0;
             usleep(ANIM_INTERVAL_MS * 1000); /* 25 FPS animated Parasite chronograph */
+            continue;
+        }
+
+        if (pg == PG_CUSTOM) {
+            /* Static image; re-read once a second for overlay updates. */
+            static uint32_t last_custom = 0;
+            static int custom_first = 1;
+            if (page_changed || custom_first || now - last_custom >= 1000) {
+                refresh_custom(page_changed || custom_first);
+                last_custom = now;
+                custom_first = 0;
+            }
+            strcpy(last_page, page);
+            last_theme = theme;
+            was_lvgl = 0;
+            usleep(POLL_INTERVAL_MS * 1000);
             continue;
         }
 
@@ -2148,7 +2248,6 @@ static void clear_framebuffer(void) {
 int nano3s_ui_run(void) {
     clear_framebuffer();
     init_ring_lut();
-    init_ixlogo();
     lv_init();
 
     static lv_disp_draw_buf_t draw_buf;

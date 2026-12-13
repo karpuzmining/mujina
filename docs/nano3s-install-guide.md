@@ -1,7 +1,7 @@
 # Mujina on Avalon Nano 3S: Complete Installation & Walkthrough Guide
 
 > [!IMPORTANT]
-> ### ⚡ Release V5 Firmware (Thermal Slew-Rate Pacing, Autonomous Self-Healing & BLE Onboarding)
+> ### Release V5 Firmware (Thermal Slew-Rate Pacing, Autonomous Self-Healing & BLE Onboarding)
 > This guide covers the **V5 production release** (`nano-mujina-v5-release.kdimg` and `nano-mujina-v5-bundle.bin`).
 > Key features included in this build:
 > - **Thermal Slew-Rate Pacing (`15s` check interval)**: Eliminates analog PLL frequency shock cascades and prevents ASIC daisy-chain stalls.
@@ -73,7 +73,7 @@ Torii is the unified provisioner for Mujina. It bundles a private, self-containe
 1. Launch `torii.exe`.
 2. On the left navigation bar, click **Hardware Workflows** → select **Avalon Nano 3S**.
 3. Torii will detect your connected device immediately:  
-   🟢 `K230 Boot Device Ready (29f1:0230)`.
+    `K230 Boot Device Ready (29f1:0230)`.
 4. Click **Select Image** and browse to `nano-mujina-v5-release.kdimg`.
 5. Click **Flash Device**.
 6. **Watch the live progress:**

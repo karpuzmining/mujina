@@ -651,7 +651,7 @@ async function savePsuOverride(clear) {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('psuMsg').textContent = clear ? 'override cleared ✓' : 'override set ✓';
+    $('psuMsg').textContent = clear ? 'override cleared ' : 'override set ';
     $('psuMsg').className = 'msg ok';
     if (clear) $('psuOverrideInput').value = '';
     loadPsu();
@@ -693,7 +693,7 @@ async function saveAutotune() {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('atMsg').textContent = enabled ? 'autotune enabled ✓' : 'autotune disabled ✓';
+    $('atMsg').textContent = enabled ? 'autotune enabled ' : 'autotune disabled ';
     $('atMsg').className = 'msg ok';
     loadAutotune();
   } catch (e) { $('atMsg').textContent = 'failed: ' + e; $('atMsg').className = 'msg err'; }
@@ -708,7 +708,7 @@ async function saveFanThermostat() {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chip_temp_target_c: v }),
     });
     if (!r.ok) throw new Error('HTTP ' + r.status + ': ' + (await r.text()));
-    $('fanThermMsg').textContent = 'target set ✓';
+    $('fanThermMsg').textContent = 'target set ';
     $('fanThermMsg').className = 'msg ok';
   } catch (e) { $('fanThermMsg').textContent = 'failed: ' + e; $('fanThermMsg').className = 'msg err'; }
 }

@@ -2574,7 +2574,7 @@ static UI_THEME: std::sync::LazyLock<std::sync::Mutex<UiTheme>> =
 fn is_valid_page(p: &str) -> bool {
     matches!(
         p.trim(),
-        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "ixlogo" | "plasma" | "pizza" | "wifi-setup" | "doom"
+        "mujina-logo" | "nano3s" | "nano3s-tuner" | "ip" | "parasite-logo" | "ixlogo" | "plasma" | "pizza" | "wifi-setup" | "doom" | "custom"
     )
 }
 
@@ -2619,6 +2619,8 @@ pub(crate) fn write_display_command(
     Ok(crate::api_client::types::DisplayState {
         theme: current.as_str().to_string(),
         page: if active_page.is_empty() { "mujina-logo".to_string() } else { active_page },
+        custom: Some(crate::board::nano3s_display_image::info()),
+        overlay: Some(crate::board::nano3s_display_image::Overlay::load()),
     })
 }
 
@@ -2631,6 +2633,8 @@ pub(crate) fn get_display_state() -> crate::api_client::types::DisplayState {
     crate::api_client::types::DisplayState {
         theme: current.as_str().to_string(),
         page: if active_page.is_empty() { "mujina-logo".to_string() } else { active_page },
+        custom: Some(crate::board::nano3s_display_image::info()),
+        overlay: Some(crate::board::nano3s_display_image::Overlay::load()),
     }
 }
 
@@ -3087,6 +3091,63 @@ fn write_live_status(ipc_ok: bool, current_job_id: Option<u32>, shares_found: u3
     }
 }
 
+/// Clock and rail gate for Canaan's V/F order, see [crate::board::nano3s_vf].
+static VF_GATE: std::sync::Mutex<crate::board::nano3s_vf::VfGate> =
+    std::sync::Mutex::new(crate::board::nano3s_vf::VfGate::new());
+
+/// DC-DC VOUT readback (i2c-3 0x48 reg 0xF8). None if the read fails.
+fn read_rail_mv() -> Option<i32> {
+    i2c_read_byte(3, 0x48, 0xf8).map(crate::board::nano3s_vf::decode_dcdc_code)
+}
+
+/// Sends a rail write and records it for the V/F gate.
+fn vf_set_voltage(mv: i32, prev_mv: Option<i32>) -> i32 {
+    let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+    if rc == 0 {
+        VF_GATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_voltage(mv, prev_mv, std::time::Instant::now());
+    }
+    rc
+}
+
+/// Sends a clock change, or holds it while a rail raise is still climbing.
+/// Returns 0 when held, like a sent message, so callers keep their
+/// bookkeeping; [vf_poll] sends it once the rail is up.
+fn vf_set_mode(freq: &[u32; 4]) -> i32 {
+    let mut g = VF_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let rail = if g.raise_in_flight() { read_rail_mv() } else { None };
+    match g.gate_mode(*freq, std::time::Instant::now(), rail) {
+        Some(f) => unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) },
+        None => {
+            eprintln!("[nano3s] vf: clock {freq:?} held until the rail reaches its target (rail now {rail:?} mV)");
+            0
+        }
+    }
+}
+
+/// Sends a clock change at once and drops any held one (clock drops from
+/// the throttles must not wait behind an older raise).
+fn vf_set_mode_now(freq: &[u32; 4]) -> i32 {
+    VF_GATE.lock().unwrap_or_else(|e| e.into_inner()).cancel_pending();
+    unsafe { nano3s_ipc_set_mode(freq.as_ptr(), 0) }
+}
+
+/// Releases a held clock once the rail readback reaches the target or the
+/// wait times out. Called every worker pass.
+fn vf_poll() {
+    let mut g = VF_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.has_pending() {
+        return;
+    }
+    let rail = read_rail_mv();
+    if let Some(f) = g.poll(std::time::Instant::now(), rail) {
+        let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+        eprintln!("[nano3s] vf: rail at {rail:?} mV, sending held clock {f:?} rc={rc}");
+    }
+}
+
 /// Re-applies the last commanded PLL frequency, voltage, and non-zero per-chip
 /// offsets after a chain re-enum (which resets chips to the ~100 MHz bring-up clock).
 fn reapply_chain_tuning(
@@ -3098,12 +3159,12 @@ fn reapply_chain_tuning(
     // Rail before clock (Canaan's V/F order): the re-enum left the chips at
     // the bring-up clock, so this is always a clock raise.
     if let Some(mv) = voltage_mv {
-        let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+        let rc = vf_set_voltage(mv, None);
         if rc != 0 {
             eprintln!("[nano3s] {why}: nano3s_ipc_set_voltage_raw failed");
         }
     }
-    let rc = unsafe { nano3s_ipc_set_mode(pll_freq.as_ptr(), 0) };
+    let rc = vf_set_mode(&pll_freq);
     if rc != 0 {
         eprintln!("[nano3s] {why}: nano3s_ipc_set_mode failed -- chain may stay at cold bring-up clock");
     }
@@ -3183,6 +3244,8 @@ fn run_worker(
     telemetry_tx: watch::Sender<BoardTelemetry>,
 ) {
     let _ = get_display_state();
+    // Keeps /sharefs/ipc6.log under its cap; rtos_core cannot (see module docs).
+    crate::board::nano3s_log_rotate::spawn_watcher();
     let mut led = Ws2812Strip::open();
     led.set_all(led_color::INITIALIZING);
     // Phase/decay/PRNG memory for the animated LED effects (everything
@@ -3226,12 +3289,12 @@ fn run_worker(
         // Rail before clock (Canaan's V/F order): the chain climbs from the
         // bring-up clock, so the persisted rail goes first.
         if let Some(mv) = startup_voltage_mv {
-            let rc = unsafe { nano3s_ipc_set_voltage_raw(mv as i32) };
+            let rc = vf_set_voltage(mv as i32, None);
             if rc != 0 {
                 eprintln!("[nano3s] startup nano3s_ipc_set_voltage_raw failed");
             }
         }
-        let rc = unsafe { nano3s_ipc_set_mode(startup_pll_freq.as_ptr(), 0) };
+        let rc = vf_set_mode(&startup_pll_freq);
         if rc != 0 {
             eprintln!("[nano3s] nano3s_ipc_set_mode failed -- chain will stay at cold bring-up clock");
         }
@@ -3421,6 +3484,8 @@ fn run_worker(
     auto_tuner.publish(None);
 
     loop {
+        // Canaan V/F order: a clock held behind a rail raise goes out here.
+        vf_poll();
         // Poll for an external pause/resume via MUJINA_CONTROL_FILE,
         // bypassing the scheduler's own pause API.
         match read_and_clear_control_file().as_deref() {
@@ -3569,8 +3634,20 @@ fn run_worker(
                             last_target_memory = Some((mt, mem));
                             let target_freqs = auto_tune::domain_freqs(mem.best.frequency_mhz);
                             let target_mv = mem.best.core_voltage_mv as i32;
+                            // Canaan V/F order: rail first on a raise, clock first on a drop.
+                            let vf_rail_first = crate::board::nano3s_vf::is_raise(target_mv, last_applied_voltage_mv);
+                            if vf_rail_first && last_applied_voltage_mv != Some(target_mv) {
+                                let rc = vf_set_voltage(target_mv, last_applied_voltage_mv);
+                                if rc != 0 {
+                                    eprintln!("[nano3s] auto-tune: re-enable nano3s_ipc_set_voltage_raw failed");
+                                } else {
+                                    last_applied_voltage_mv = Some(target_mv);
+                                    persist_tuning_set(None, Some(mem.best.core_voltage_mv as u32), None, None);
+                                    eprintln!("[nano3s] auto-tune: re-enable restored voltage {target_mv} mV");
+                                }
+                            }
                             if last_applied_pll_freq != target_freqs {
-                                let rc = unsafe { nano3s_ipc_set_mode(target_freqs.as_ptr(), 0) };
+                                let rc = vf_set_mode(&target_freqs);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: re-enable nano3s_ipc_set_mode failed");
                                 } else {
@@ -3581,8 +3658,8 @@ fn run_worker(
                                     eprintln!("[nano3s] auto-tune: re-enable restored clock {target_freqs:?}");
                                 }
                             }
-                            if last_applied_voltage_mv != Some(target_mv) {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(target_mv) };
+                            if !vf_rail_first && last_applied_voltage_mv != Some(target_mv) {
+                                let rc = vf_set_voltage(target_mv, last_applied_voltage_mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: re-enable nano3s_ipc_set_voltage_raw failed");
                                 } else {
@@ -3639,10 +3716,28 @@ fn run_worker(
                 if fields.len() != 7 {
                     eprintln!("[nano3s] malformed tune directive (want 7 fields): {s}");
                 } else {
+                    // Canaan V/F order: rail first on a raise, clock first on a drop.
+                    let vf_rail_first = fields[4]
+                        .parse::<i32>()
+                        .is_ok_and(|mv| crate::board::nano3s_vf::is_raise(mv, last_applied_voltage_mv));
+                    if vf_rail_first && !fields[4].is_empty() {
+                        match fields[4].parse::<i32>() {
+                            Ok(mv) => {
+                                let rc = vf_set_voltage(mv, last_applied_voltage_mv);
+                                if rc != 0 {
+                                    eprintln!("[nano3s] tuning: nano3s_ipc_set_voltage_raw failed");
+                                } else {
+                                    last_applied_voltage_mv = Some(mv);
+                                    eprintln!("[nano3s] tuning: SET_VOLTAGE_RAW target_mv={mv} (via dashboard/API)");
+                                }
+                            }
+                            Err(_) => eprintln!("[nano3s] malformed tune voltage field: {s}"),
+                        }
+                    }
                     if !fields[0].is_empty() {
                         match fields[0..4].iter().map(|f| f.parse::<u32>()).collect::<Result<Vec<u32>, _>>() {
                             Ok(freq) => {
-                                let rc = unsafe { nano3s_ipc_set_mode(freq.as_ptr(), 0) };
+                                let rc = vf_set_mode(&[freq[0], freq[1], freq[2], freq[3]]);
                                 if rc != 0 {
                                     eprintln!("[nano3s] tuning: nano3s_ipc_set_mode failed");
                                 } else {
@@ -3662,10 +3757,10 @@ fn run_worker(
                             Err(_) => eprintln!("[nano3s] malformed tune frequency fields: {s}"),
                         }
                     }
-                    if !fields[4].is_empty() {
+                    if !vf_rail_first && !fields[4].is_empty() {
                         match fields[4].parse::<i32>() {
                             Ok(mv) => {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+                                let rc = vf_set_voltage(mv, last_applied_voltage_mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] tuning: nano3s_ipc_set_voltage_raw failed");
                                 } else {
@@ -4108,7 +4203,7 @@ fn run_worker(
                         // Only ever lower voltage here (the clamp above can
                         // otherwise lift it to POWER_TARGET_MIN_MV).
                         if new_mv < cur_mv {
-                            let rc = unsafe { nano3s_ipc_set_voltage_raw(new_mv) };
+                            let rc = vf_set_voltage(new_mv, last_applied_voltage_mv);
                             if rc != 0 {
                                 eprintln!("[nano3s] PSU safety trip: nano3s_ipc_set_voltage_raw failed");
                             } else {
@@ -4344,7 +4439,7 @@ fn run_worker(
                     autotune_candidate = Some(new_freq);
                 }
                 if Some(new_volt as i32) != last_applied_voltage_mv {
-                    let rc = unsafe { nano3s_ipc_set_voltage_raw(new_volt as i32) };
+                    let rc = vf_set_voltage(new_volt as i32, last_applied_voltage_mv);
                     if rc != 0 {
                         eprintln!("[nano3s] autotune: nano3s_ipc_set_voltage_raw failed");
                     } else {
@@ -4375,7 +4470,7 @@ fn run_worker(
             if let Some(new_freq) = combined
                 && new_freq != last_applied_pll_freq
             {
-                let rc = unsafe { nano3s_ipc_set_mode(new_freq.as_ptr(), 0) };
+                let rc = vf_set_mode_now(&new_freq);
                 if rc != 0 {
                     eprintln!("[nano3s] frequency-throttle: nano3s_ipc_set_mode failed");
                 } else {
@@ -4446,10 +4541,18 @@ fn run_worker(
                     sync_manual_fan_with_tuner(&mut auto_tuner);
                     let fan_temp = Some(st.temp_max).filter(|t| *t > 0.0);
                     cmds.extend(auto_tuner.fan_tick(fan_temp));
+                    // Canaan V/F order inside one batch: rail first on a
+                    // raise, clock first on a drop.
+                    let cmds = crate::board::nano3s_vf::order_vf(
+                        cmds,
+                        last_applied_voltage_mv,
+                        |c| matches!(c, AutoTuneCmd::SetMode(_)),
+                        |c| if let AutoTuneCmd::SetVoltage(mv) = c { Some(*mv) } else { None },
+                    );
                     for cmd in cmds {
                         match cmd {
                             AutoTuneCmd::SetMode(f) => {
-                                let rc = unsafe { nano3s_ipc_set_mode(f.as_ptr(), 0) };
+                                let rc = vf_set_mode(&f);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: nano3s_ipc_set_mode failed");
                                 } else {
@@ -4463,7 +4566,7 @@ fn run_worker(
                                 }
                             }
                             AutoTuneCmd::SetVoltage(mv) => {
-                                let rc = unsafe { nano3s_ipc_set_voltage_raw(mv) };
+                                let rc = vf_set_voltage(mv, last_applied_voltage_mv);
                                 if rc != 0 {
                                     eprintln!("[nano3s] auto-tune: nano3s_ipc_set_voltage_raw failed");
                                 } else {

@@ -1,6 +1,6 @@
 [package]
 name = "mujina-miner"
-version = "5.3.0"
+version = "5.3.0-Nano3s-MujinaKM.1-rc1"
 edition.workspace = true
 description = "Bitcoin mining software"
 license.workspace = true
@@ -47,6 +47,7 @@ slotmap = { workspace = true }
 num-traits = { workspace = true }
 ruint = "1.17.0"
 stratum-apps = { version = "0.8", default-features = false, features = ["network", "core"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { workspace = true }
